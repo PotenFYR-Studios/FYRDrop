@@ -150,9 +150,9 @@ Every variable below except `DATA_DIR` and `NODE_ENV` can also be set in **Admin
 | `PORT` / `SERVER_PORT` | Port | `3000` | Listen port (wings injects `SERVER_PORT`) |
 | `HOST` | Interface | `0.0.0.0` | Bind address |
 | `DATA_DIR` | - (shown read-only) | `./data` | SQLite DB, uploads, keys, certs, TLS, `config.json` |
-| `TLS_ENABLED` | HTTPS mode | `0` | `0` = plain HTTP (default); `auto`/`1` = HTTPS with a self-signed certificate; `custom` = HTTPS with your certificate |
+| `TLS_ENABLED` | HTTPS mode | unset (plain HTTP) | Leave unset or empty to manage HTTPS under Admin → Settings → HTTP & HTTPS. A value here overrides and locks that card: `0` = plain HTTP; `auto`/`1` = HTTPS with a self-signed certificate; `custom` = HTTPS with your certificate |
 | `TLS_CERT_PATH` / `TLS_KEY_PATH` | Certificate / key path | - | Bring your own PEM cert/key (turns HTTPS on) |
-| `TLS_COMMON_NAME` | TLS common name | `fyrdrop.local` | Extra name in the auto-generated cert |
+| `TLS_COMMON_NAME` | TLS common name | unset (`fyrdrop.local`) | Extra name in the auto-generated cert; a value here locks the admin field |
 | `HTTP_REDIRECT_PORT` | HTTP redirect port | `0` | With HTTPS on: also listen on this plain-HTTP port and redirect to HTTPS |
 | `SESSION_TTL_DAYS` | Session length | `30` | Device session lifetime |
 | `TRUST_PROXY` | Trust reverse proxy headers | `0` | Set to `1` only behind a trusted reverse proxy so `X-Forwarded-For` is used |
@@ -175,7 +175,7 @@ Every variable below except `DATA_DIR` and `NODE_ENV` can also be set in **Admin
 | Pelican (Wings ≥1.11) | `eggs/pelican/fyrdrop-egg.json` | Import directly (or re-import the Pterodactyl egg) |
 | FeatherPanel | `eggs/feather/fyrdrop-egg.json` | Import; if your version rejects it, import the Pterodactyl egg instead |
 
-Eggs use the official `ghcr.io/potenfyr-studios/fyrdrop` image - no runtime install needed. Data persists under `/home/container/data`. Configurable variables: max upload size, HTTPS mode (plain HTTP by default), TLS CN, session TTL. Releases also attach ready-made `fyrdrop-*-egg.json` files.
+Eggs use the official `ghcr.io/potenfyr-studios/fyrdrop` image - no runtime install needed. Data persists under `/home/container/data`. Configurable variables: max upload size, HTTPS mode, TLS CN, session TTL. HTTPS mode and TLS CN are **empty by default**: the server starts on plain HTTP and you turn HTTPS on under Admin → Settings → HTTP & HTTPS. Filling them in the panel overrides and locks that card. Servers created from an older egg may still carry `TLS_ENABLED=0` - clear it in the panel to manage HTTPS from Settings. Releases also attach ready-made `fyrdrop-*-egg.json` files.
 
 ## 📦 Standalone binaries
 

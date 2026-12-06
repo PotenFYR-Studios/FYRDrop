@@ -54,21 +54,21 @@
     },
     {
       "name": "TLS Enabled",
-      "description": "0 = plain HTTP (default; right on a trusted network or behind a proxy). auto = HTTPS with an auto-generated self-signed certificate.",
+      "description": "Leave empty (default) to start on plain HTTP and turn HTTPS on later under Admin > Settings > HTTP & HTTPS. Setting it here overrides and locks that setting: 0 = plain HTTP, auto = HTTPS with a self-signed certificate, custom = HTTPS with TLS_CERT_PATH / TLS_KEY_PATH.",
       "env_variable": "TLS_ENABLED",
-      "default_value": "0",
+      "default_value": "",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|max:8"
+      "rules": "nullable|string|max:8"
     },
     {
       "name": "TLS Common Name",
-      "description": "Common name for the auto-generated TLS certificate.",
+      "description": "Optional. Name for the self-signed certificate. Leave empty to set it under Admin > Settings; a value here locks that field.",
       "env_variable": "TLS_COMMON_NAME",
-      "default_value": "fyrdrop.local",
+      "default_value": "",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|max:64"
+      "rules": "nullable|string|max:64"
     },
     {
       "name": "Session TTL (days)",
