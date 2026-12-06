@@ -1,4 +1,16 @@
-# 📡 FYRDrop
+<!-- markdownlint-disable -->
+<div align="center">
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:8b5cf6,50:ec4899,100:f97316&height=220&section=header&text=FYRDrop&fontSize=52&fontColor=ffffff&fontAlignY=34&desc=Self-hosted%20sharing%20hub%20for%20your%20own%20devices&descSize=18&descAlignY=55&animation=twinkling" width="100%" alt="FYRDrop banner"/>
+
+[![Website](https://img.shields.io/badge/Website-potenfyr.in-8b5cf6?style=for-the-badge&logo=googlechrome&logoColor=white&labelColor=1c1e26)](https://potenfyr.in)
+[![Docs](https://img.shields.io/badge/Docs-docs.potenfyr.in-8b5cf6?style=for-the-badge&logo=gitbook&logoColor=white&labelColor=1c1e26)](https://docs.potenfyr.in/repo/fyrdrop)
+[![Discord](https://img.shields.io/badge/Discord-Join%20us-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=1c1e26)](https://discord.com/invite/zUaN2FPBec)
+[![License](https://img.shields.io/badge/License-Apache--2.0%20%2B%20Commons%20Clause-f97316?style=for-the-badge&logo=apache&logoColor=white&labelColor=1c1e26)](https://github.com/PotenFYR-Studios/FYRDrop/blob/main/LICENSE)
+[![View](https://komarev.com/ghpvc/?username=PotenFYR-Studios-FYRDrop&color=ec4899&style=for-the-badge&label=VIEW&labelColor=1c1e26)](https://github.com/PotenFYR-Studios/FYRDrop)
+
+</div>
+<!-- markdownlint-enable -->
 
 **Self-hosted sharing hub** - share files, notes, links and images between your own devices and people you trust. Real accounts with two-step sign-in, an optional instance PIN, AES-256-GCM encrypted at rest. Starts on plain HTTP and switches to HTTPS in two clicks. Runs anywhere: Docker, Bun, Node-compatible hosts, Pterodactyl / Pelican / FeatherPanel eggs.
 
@@ -372,6 +384,27 @@ Dockerfile          multi-arch production image
 - [ ] Web push notifications (in-app and email notifications exist)
 - [ ] Cluster replicas for items over 64 MB (streamed transfer)
 
-## 📄 License
+## 📜 License
 
-MIT - see [LICENSE](LICENSE).
+**FYRDrop** is licensed under the **Apache License 2.0** with the **Commons Clause** condition, kept as two files:
+
+| File | What it holds |
+|:---|:---|
+| [`LICENSE`](LICENSE) | The Apache License 2.0, full and unmodified text |
+| [`COMMONS-CLAUSE`](COMMONS-CLAUSE) | The Commons Clause v1.0 condition that applies on top of it |
+
+- ✅ **Free** to use, study, fork, modify, self-host and redistribute, including commercially and inside larger products or services you build around it.
+- ❌ **Not allowed:** selling FYRDrop itself, or a product or service whose value derives entirely or substantially from it (paid hosting of FYRDrop alone included).
+- ❌ Using PotenFYR names, logos or trademarks to imply endorsement (Apache-2.0 §6).
+
+The two files are the authoritative legal text; this section is a plain-English summary.
+
+---
+
+<!-- markdownlint-disable -->
+<div align="center">
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:f97316,50:ec4899,100:8b5cf6&height=120&section=footer&text=Made%20with%20%E2%9D%A4%EF%B8%8F%20by%20PotenFYR%20Studios&fontSize=22&fontColor=ffffff&animation=twinkling" width="100%" alt="footer"/>
+
+</div>
+<!-- markdownlint-enable -->
