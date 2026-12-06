@@ -1,8 +1,8 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { eq, sql } from "drizzle-orm";
+import { eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
-import { auditLog, users } from "../db/schema";
+import { sessions, users } from "../db/schema";
 import { publish } from "../lib/events";
 import { encryptString } from "../lib/crypto";
 import { forgetInitialPassword, currentPin } from "../lib/bootstrap";
@@ -430,12 +430,21 @@ authRoutes.post("/settings", requireOwner, async (c) => {
     }
   }
   updateSettings(patch);
+  // Devices that registered while there was no PIN never passed it. Once the PIN is turned on,
+  // the ones not yet signed in to an account must enter it like everyone else.
+  let unpairedSignedOut = 0;
+  if (patch.pinEnabled === 1 && !s.pinEnabled) {
+    for (const row of db.select({ token: sessions.token }).from(sessions).where(isNull(sessions.userId)).all()) {
+      revokeSession(row.token);
+      unpairedSignedOut++;
+    }
+  }
   const pinNote = patch.pinEnabled === 0 ? ["pin turned off"] : patch.pinEnabled === 1 && !s.pinEnabled ? ["pin turned on"] : patch.pinHash ? ["pin"] : [];
   const changed = Object.keys(patch).filter((k) => k !== "pinHash" && k !== "pinEnc" && k !== "pinEnabled").concat(pinNote);
   audit(c, "settings.updated", true, `Instance settings updated: ${changed.join(", ") || "no changes"}`, {
     target: "instance settings",
     severity: pinNote.length ? "warn" : "info",
-    meta: { changed },
+    meta: { changed, unpairedSignedOut },
   });
   publish({ scope: "settings", action: "updated" });
   const fresh = getSettings();

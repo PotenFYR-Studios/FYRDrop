@@ -212,6 +212,22 @@ export default function Cluster() {
             </div>
             <Row label="Transport" value="AES-256-GCM payloads, X25519 key exchange" />
           </dl>
+          <label className="mt-3 flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={identity.sharePin}
+              disabled={busy === "share-pin"}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                void run("share-pin", () => api.clusterSharePin(enabled), enabled ? "Linked instances can now see the instance PIN" : "The instance PIN is no longer shared");
+              }}
+            />
+            <span>
+              Let linked instances see this instance's PIN
+              <span className="block text-[11px] text-slate-500">Off by default. Their admins could then open this instance from any device.</span>
+            </span>
+          </label>
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
             Both admins approve a link and both see the same pair fingerprint. Compare it out of band if you want to rule out a
             man in the middle. Payloads are sealed, so a plain HTTP connection does not expose file contents or metadata bodies.
@@ -262,8 +278,8 @@ export default function Cluster() {
                     <span>·</span>
                     <span>{humanSize(n.lastStorageBytes)}</span>
                     <span>·</span>
-                    <span title="Instance PIN of this peer (shared over the sealed link)">
-                      PIN <span className="mono text-amber-300">{n.pin || "none"}</span>
+                    <span title="Instance PIN of this peer, if its owner chose to share it (sent over the sealed link)">
+                      PIN <span className="mono text-amber-300">{n.pin || "not shared"}</span>
                     </span>
                   </div>
                 </div>

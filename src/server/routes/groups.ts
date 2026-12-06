@@ -4,7 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { groups, groupMembers, items, users } from "../db/schema";
 import { requireSession, isOwner, directoryUser } from "../lib/auth";
-import { ensureDefaultGroup, canManageGroup, isGroupMember } from "../lib/groups";
+import { ensureDefaultGroup, canManageGroup, isGroupMember, dissolveGroup } from "../lib/groups";
 import { auditRequest } from "../lib/audit";
 import { publish } from "../lib/events";
 import type { AppEnv } from "../lib/net";
@@ -105,12 +105,10 @@ groupRoutes.delete("/:id", (c) => {
   if (!g) return c.json({ error: "Not found." }, 404);
   if (!canManageGroup(g.id, me.id) && !isOwner(c.get("session"))) return c.json({ error: "Only the group owner can delete it." }, 403);
   if (g.isDefault === 1) return c.json({ error: "The Default group cannot be deleted." }, 400);
-  const fallback = ensureDefaultGroup(g.ownerId);
-  db.update(items).set({ groupId: fallback }).where(eq(items.groupId, g.id)).run();
-  db.delete(groupMembers).where(eq(groupMembers.groupId, g.id)).run();
-  db.delete(groups).where(eq(groups.id, g.id)).run();
+  const { moved, fallback } = dissolveGroup(g);
   publish({ scope: "settings", action: "group-deleted" });
-  auditRequest(c, "group.deleted", true, `Deleted group "${g.name}"`, { target: g.name, severity: "warn", meta: { movedItemsTo: fallback } });
+  publish({ scope: "items", action: "updated" });
+  auditRequest(c, "group.deleted", true, `Deleted group "${g.name}"`, { target: g.name, severity: "warn", meta: { movedItems: moved } });
   return c.json({ ok: true, movedTo: fallback });
 });
 
@@ -142,7 +140,13 @@ groupRoutes.delete("/:id/members/:userId", (c) => {
   const self = target === me.id;
   if (!self && !canManageGroup(g.id, me.id) && !isOwner(c.get("session"))) return c.json({ error: "Only the group owner can remove people." }, 403);
   if (target === g.ownerId) return c.json({ error: "The owner cannot be removed from their own group." }, 400);
-  db.delete(groupMembers).where(and(eq(groupMembers.groupId, g.id), eq(groupMembers.userId, target))).run();
+  const removed = db.delete(groupMembers).where(and(eq(groupMembers.groupId, g.id), eq(groupMembers.userId, target))).returning().all();
+  if (removed.length === 0) return c.json({ error: "That person is not in this group." }, 404);
   publish({ scope: "settings", action: "group-member" });
+  const who = db.select({ name: users.name, username: users.username }).from(users).where(eq(users.id, target)).get();
+  auditRequest(c, self ? "group.member-left" : "group.member-removed", true, self ? `${me.name} left "${g.name}"` : `Removed ${who?.name ?? "an account"} from "${g.name}"`, {
+    target: g.name,
+    meta: { user: who?.username ?? target },
+  });
   return c.json({ ok: true });
 });

@@ -1,7 +1,8 @@
 import { Hono } from "hono";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
-import { auditLog, sessions, users, items, userPins, shareLinks } from "../db/schema";
+import { sessions, users, items, userPins, shareLinks, webhooks, webhookDeliveries, apiKeys, webauthnCredentials, passwordResets, notifications, groups, groupMembers } from "../db/schema";
+import { dropUploadsOf } from "./items";
 import { requireSession, requireOwner, revokeUserSessions, publicUser } from "../lib/auth";
 import { publish } from "../lib/events";
 import { clientIp } from "../lib/net";
@@ -139,13 +140,9 @@ admin.patch("/:id", async (c) => {
     if (!Number.isFinite(q) || q < 0 || q > 10_000_000) return c.json({ error: "Quota must be between 0 and 10000000 MB." }, 400);
     patch.quotaMb = Math.round(q);
   }
-  if (body?.quotaMb !== undefined) {
-    const q = Number(body.quotaMb);
-    if (!Number.isFinite(q) || q < 0 || q > 10_000_000) return c.json({ error: "Quota must be between 0 and 10000000 MB." }, 400);
-    patch.quotaMb = Math.round(q);
-  }
   if (Object.keys(patch).length === 0) return c.json({ error: "Nothing to update." }, 400);
   db.update(users).set(patch).where(eq(users.id, row.id)).run();
+  audit(c, "user.updated", true, `Updated the account ${row.name}`, { target: row.username ?? row.name, meta: { fields: Object.keys(patch), quotaMb: patch.quotaMb ?? row.quotaMb } });
   publish({ scope: "sessions", action: "profile-updated" });
   return c.json({ ok: true });
 });
@@ -209,6 +206,29 @@ admin.delete("/:id", async (c) => {
   }
   revokeUserSessions(row.id);
   db.delete(userPins).where(eq(userPins.userId, row.id)).run();
+  // Everything else that belongs to the account goes with it: credentials, keys,
+  // hooks, pending resets and uploads, notifications and group memberships.
+  for (const h of db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.userId, row.id)).all()) {
+    db.delete(webhookDeliveries).where(eq(webhookDeliveries.webhookId, h.id)).run();
+  }
+  db.delete(webhooks).where(eq(webhooks.userId, row.id)).run();
+  db.update(apiKeys).set({ revokedAt: Date.now() }).where(and(eq(apiKeys.userId, row.id), isNull(apiKeys.revokedAt))).run();
+  db.delete(webauthnCredentials).where(eq(webauthnCredentials.userId, row.id)).run();
+  db.delete(passwordResets).where(eq(passwordResets.userId, row.id)).run();
+  db.delete(notifications).where(eq(notifications.userId, row.id)).run();
+  db.delete(groupMembers).where(eq(groupMembers.userId, row.id)).run();
+  dropUploadsOf(row.id);
+  // Groups the account owned are handed to the instance owner so the items in them stay manageable.
+  const heir = c.get("session").user!;
+  for (const g of db.select().from(groups).where(eq(groups.ownerId, row.id)).all()) {
+    db.update(groups)
+      .set({ ownerId: heir.id, isDefault: 0, name: g.isDefault === 1 ? `${row.name}'s files`.slice(0, 60) : g.name })
+      .where(eq(groups.id, g.id))
+      .run();
+    if (!db.select().from(groupMembers).where(and(eq(groupMembers.groupId, g.id), eq(groupMembers.userId, heir.id))).get()) {
+      db.insert(groupMembers).values({ groupId: g.id, userId: heir.id, role: "owner", addedBy: heir.id, createdAt: Date.now() }).run();
+    }
+  }
   db.delete(users).where(eq(users.id, row.id)).run();
   audit(c, "user.deleted", true, `Deleted ${row.name}${purge ? ` and ${purged} item(s)` : ""}`, { target: row.username ?? row.name, meta: { purged }, severity: "warn" });
   publish({ scope: "sessions", action: "user-deleted" });

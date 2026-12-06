@@ -94,6 +94,16 @@ shareRoutes.get("/:token", (c) => {
 shareRoutes.post("/:token/unlock", async (c) => {
   const link = liveLink(c.req.param("token"));
   if (!link) return c.json({ error: "This share link is invalid or expired." }, 404);
+  if (exhausted(link)) return c.json({ error: "This share link has reached its download limit." }, 410);
+  // Unlocking reveals the text preview, so it must honour the account list like the other endpoints.
+  const gate = audienceGate(link, c);
+  if (gate.blocked) {
+    recordShareEvent(c, link.token, link.itemId, "blocked");
+    return c.json(
+      gate.needsAuth ? { error: "This link is restricted. Sign in with your FYRDrop account to open it.", needsAuth: true } : { error: "Your account is not on this link's access list." },
+      gate.needsAuth ? 401 : 403,
+    );
+  }
   const lockKey = `share:${link.token}`;
   const wait = lockoutRemaining(lockKey) || lockoutRemaining(`share-ip:${clientIp(c)}`);
   if (wait > 0) return c.json({ error: `Too many wrong PINs. Try again in ${Math.ceil(wait / 1000)}s.` }, 429);
@@ -116,7 +126,8 @@ shareRoutes.post("/:token/unlock", async (c) => {
     recordShareEvent(c, link.token, link.itemId, "unlock");
   }
   const item = liveItem(link.itemId);
-  const plain = item?.content ? decryptString(item.content) : null;
+  if (!item) return c.json({ error: "The shared item is no longer available." }, 404);
+  const plain = item.content ? decryptString(item.content) : null;
   return c.json({
     ok: true,
     grant: signValue("share", link.token, GRANT_TTL),
@@ -200,8 +211,14 @@ eventRoutes.get("/", (c) => {
       stream.writeSSE({ event, data }).catch(() => cleanup());
     };
     const me = session.user?.id ?? null;
+    const owner = session.user?.role === "owner";
     const offSync = onSync((evt: SyncEvent) => {
       if (evt.userId && evt.userId !== me) return;
+      // A device that has not signed in to an account only needs instance-level changes
+      // (name, PIN, registration); item, device and account activity is not its business.
+      if (!me && evt.scope !== "settings") return;
+      // The activity log is owner-only, so its change pings are too.
+      if (evt.scope === "audit" && !owner) return;
       send("sync", JSON.stringify(evt));
     });
     const offSignal = onSignal(session.token, (msg) => send("signal", JSON.stringify(msg)));

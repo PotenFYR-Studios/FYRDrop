@@ -50,18 +50,50 @@ function inV4(ip: string, cidr: string) {
   return (v4ToInt(ip) & mask) === (v4ToInt(base!) & mask);
 }
 
+/** Expand an IPv6 address into its eight 16-bit groups, or null when it is not one. */
+function v6Groups(ip: string): number[] | null {
+  let s = ip.toLowerCase().replace(/%.*$/, "");
+  if (!net.isIPv6(s)) return null;
+  // A trailing dotted IPv4 part becomes two hex groups.
+  const dotted = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (dotted) {
+    const o = dotted[2]!.split(".").map(Number);
+    s = `${dotted[1]}${((o[0]! << 8) | o[1]!).toString(16)}:${((o[2]! << 8) | o[3]!).toString(16)}`;
+  }
+  const [head, tail] = s.includes("::") ? s.split("::") : [s, undefined];
+  const a = head ? head.split(":").filter((x) => x !== "") : [];
+  const b = tail ? tail.split(":").filter((x) => x !== "") : [];
+  const fill = tail === undefined ? 0 : 8 - a.length - b.length;
+  const groups = [...a, ...Array(Math.max(0, fill)).fill("0"), ...b].map((g) => parseInt(g, 16));
+  return groups.length === 8 && groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : null;
+}
+
+const v4From = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+
 /** "blocked" for metadata/link-local/unspecified, "private" for LAN/loopback, "public" otherwise. */
 export function classifyIp(ip: string): "blocked" | "private" | "public" {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-  if (mapped) ip = mapped[1]!;
   if (net.isIPv4(ip)) {
-    if (["0.0.0.0/8", "169.254.0.0/16", "100.100.100.200/32", "224.0.0.0/4", "240.0.0.0/4"].some((c) => inV4(ip, c))) return "blocked";
-    if (["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"].some((c) => inV4(ip, c))) return "private";
+    if (["0.0.0.0/8", "169.254.0.0/16", "100.100.100.200/32", "192.0.0.0/24", "224.0.0.0/4", "240.0.0.0/4"].some((c) => inV4(ip, c))) return "blocked";
+    if (["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "198.18.0.0/15"].some((c) => inV4(ip, c))) return "private";
     return "public";
   }
-  const v6 = ip.toLowerCase();
-  if (v6 === "::" || v6.startsWith("fe80") || v6.startsWith("ff")) return "blocked";
-  if (v6 === "::1" || v6.startsWith("fc") || v6.startsWith("fd")) return "private";
+  const g = v6Groups(ip);
+  // Anything that is not a well-formed address is refused rather than guessed at.
+  if (!g) return "blocked";
+  const zeroUpTo = (n: number) => g.slice(0, n).every((x) => x === 0);
+  // Addresses that embed an IPv4 address reach that IPv4 host: judge them by it.
+  //   ::ffff:a.b.c.d (mapped), ::a.b.c.d (compatible), ::ffff:0:a.b.c.d (translated),
+  //   64:ff9b::/96 and 64:ff9b:1::/48 (NAT64), 2002::/16 (6to4).
+  if (zeroUpTo(5) && g[5] === 0xffff) return classifyIp(v4From(g[6]!, g[7]!));
+  if (zeroUpTo(4) && g[4] === 0xffff && g[5] === 0) return classifyIp(v4From(g[6]!, g[7]!));
+  if (zeroUpTo(6) && (g[6] !== 0 || g[7]! > 1)) return classifyIp(v4From(g[6]!, g[7]!));
+  if (g[0] === 0x64 && g[1] === 0xff9b) return classifyIp(v4From(g[6]!, g[7]!));
+  if (g[0] === 0x2002) return classifyIp(v4From(g[1]!, g[2]!));
+  if (g.every((x) => x === 0)) return "blocked"; // ::
+  if (zeroUpTo(7) && g[7] === 1) return "private"; // ::1
+  if ((g[0]! & 0xffc0) === 0xfe80 || (g[0]! & 0xffc0) === 0xfec0) return "blocked"; // link-local, site-local
+  if ((g[0]! & 0xff00) === 0xff00) return "blocked"; // multicast
+  if ((g[0]! & 0xfe00) === 0xfc00) return "private"; // unique local fc00::/7
   return "public";
 }
 

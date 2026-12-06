@@ -121,13 +121,24 @@ type Incoming = { name: string; size: number; received: number; next: number; fi
 const incoming = new Map<string, Incoming>();
 const CHUNK_MAX = 32 * 1024 * 1024;
 
-function sweepIncoming() {
+/** Drop backup uploads idle for 2 hours, and stray upload files left by a restart. */
+export function sweepIncoming() {
   const now = Date.now();
   for (const [id, u] of incoming) {
     if (now - u.at > 2 * 3600_000) {
       fs.rmSync(u.file, { force: true });
       incoming.delete(id);
     }
+  }
+  try {
+    const live = new Set([...incoming.values()].map((u) => path.basename(u.file)));
+    for (const f of fs.readdirSync(BACKUP_DIR())) {
+      if (!f.startsWith(".upload-") || live.has(f)) continue;
+      const p = path.join(BACKUP_DIR(), f);
+      if (now - fs.statSync(p).mtimeMs > 2 * 3600_000) fs.rmSync(p, { force: true });
+    }
+  } catch {
+    /* no backup folder yet */
   }
 }
 

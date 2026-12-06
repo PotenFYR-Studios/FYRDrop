@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, copyText, newBatchId, type Item } from "../api";
+import { api, copyText, isHttpUrl, newBatchId, type Item } from "../api";
 import { Btn, Card, Empty, Input, ItemMeta, PageHeader, Spinner, Textarea, useSync, useToast } from "../ui";
 import { Icon } from "../icons";
 import ShareWizard from "./ShareWizard";
@@ -102,7 +102,8 @@ export default function Links() {
     void reload();
   };
 
-  const targetOf = (item: Item) => item.preview ?? "";
+  // Only http(s) targets are ever rendered as links (the server enforces this too).
+  const targetOf = (item: Item) => (isHttpUrl(item.preview) ? item.preview : "");
 
   const copy = async (text: string, done: string) => {
     const ok = !!text && (await copyText(text));

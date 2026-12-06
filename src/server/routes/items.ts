@@ -345,9 +345,12 @@ itemRoutes.post(
     if (!form) return c.json({ error: "Invalid upload." }, 400);
     const files = form.getAll("files").filter((f): f is File => f instanceof File).slice(0, 50);
     if (files.length === 0) return c.json({ error: "No files provided." }, 400);
+    // Check every file first: one oversized file must not leave the others half-stored.
+    const tooBig = files.find((f) => f.size > limit);
+    if (tooBig) return c.json({ error: `"${tooBig.name}" exceeds the ${Math.round(limit / 1024 / 1024)} MB limit.` }, 413);
     const total = files.reduce((n, f) => n + f.size, 0);
     const account = c.get("session").user;
-    if (account?.quotaMb && userStorageBytes(account.id) + total > account.quotaMb * 1024 * 1024) {
+    if (account?.quotaMb && userStorageBytes(account.id) + pendingUploadBytes(account.id) + total > account.quotaMb * 1024 * 1024) {
       return c.json({ error: "Your personal storage quota is full. Delete something or ask the owner to raise it." }, 507);
     }
     const refusal = storageRefusal(total);
@@ -365,9 +368,6 @@ itemRoutes.post(
 
     const created: Item[] = [];
     for (const file of files) {
-      if (file.size > limit) {
-        return c.json({ error: `"${file.name}" exceeds the ${Math.round(limit / 1024 / 1024)} MB limit.` }, 413);
-      }
       const name = (file.name || "file").slice(0, 200);
       const storedName = storedFileName(name);
       const buf = Buffer.from(await file.arrayBuffer());
@@ -481,6 +481,21 @@ function loadUploads() {
       finishing: false,
     });
   }
+}
+
+/** Bytes reserved by this account's unfinished chunked uploads (optionally leaving one out). */
+function pendingUploadBytes(userId: string, except?: string) {
+  loadUploads();
+  let n = 0;
+  for (const [id, u] of activeUploads) if (u.userId === userId && id !== except) n += u.size;
+  return n;
+}
+
+/** Forget every unfinished upload of an account (used when the account is deleted). */
+export function dropUploadsOf(userId: string) {
+  loadUploads();
+  for (const [id, u] of [...activeUploads]) if (u.userId === userId) dropUpload(id);
+  db.delete(uploadsTable).where(eq(uploadsTable.userId, userId)).run();
 }
 
 function dropUpload(id: string) {
@@ -600,7 +615,8 @@ itemRoutes.post("/upload/begin", async (c) => {
   const refusal = storageRefusal(size);
   if (refusal) return c.json({ error: refusal }, 507);
   const me = c.get("session").user!;
-  if (me.quotaMb && userStorageBytes(me.id) + size > me.quotaMb * 1024 * 1024) {
+  // Unfinished uploads count too, or several parallel uploads could each pass the check.
+  if (me.quotaMb && userStorageBytes(me.id) + pendingUploadBytes(me.id) + size > me.quotaMb * 1024 * 1024) {
     return c.json({ error: "Your personal storage quota is full. Delete something or ask the owner to raise it." }, 507);
   }
   let mine = 0;
@@ -701,6 +717,12 @@ itemRoutes.post("/upload/finish", async (c) => {
     upload.finishing = false;
     return c.json({ error: `Missing chunks: ${missing.slice(0, 20).join(", ")}` }, 400);
   }
+  // Space may have run out while the chunks were arriving.
+  const account = c.get("session").user!;
+  if (account.quotaMb && userStorageBytes(account.id) + upload.size > account.quotaMb * 1024 * 1024) {
+    upload.finishing = false;
+    return c.json({ error: "Your personal storage quota is full. Delete something or ask the owner to raise it." }, 507);
+  }
   const storedName = storedFileName(upload.name);
   const unit = unitDirForWrite(upload.size);
   const ref = makeRef(unit.id, storedName);
@@ -710,8 +732,11 @@ itemRoutes.post("/upload/finish", async (c) => {
     fs.mkdirSync(unit.dir, { recursive: true });
     plainSize = await encryptPartsToFile(parts, target);
   } catch (err) {
-    dropUpload(uploadId);
-    return c.json({ error: `Could not store the file: ${String(err)}` }, 500);
+    fs.rmSync(target, { force: true });
+    upload.finishing = false;
+    console.error("[upload] assembly failed:", err);
+    // Keep the parts so the client can retry the finish step.
+    return c.json({ error: "Could not store the file. Try finishing the upload again." }, 500);
   }
   dropUpload(uploadId);
   markUsageDirty();
@@ -1275,13 +1300,17 @@ itemRoutes.patch("/:id/audience", async (c) => {
   if (!row) return c.json({ error: "Not found." }, 404);
   if (!canManage(row, c.get("session"))) return c.json({ error: "Only the owner or uploader can change this." }, 403);
   const body = await c.req.json<any>().catch(() => null);
-  const acc = parseAccess({ read: { scope: body?.audience, userIds: body?.audienceUserIds }, write: { scope: row.writeAccess, userIds: ids(row.writeUsers) }, delete: { scope: row.deleteAccess, userIds: ids(row.deleteUsers) } });
-  db.update(items).set({ audience: acc.audience, audienceUsers: acc.audienceUsers }).where(eq(items.id, row.id)).run();
+  const acc = parseAccess({
+    read: { scope: body?.audience, userIds: body?.audienceUserIds, groupIds: body?.audienceGroupIds ?? ids(row.audienceGroups) },
+    write: { scope: row.writeAccess, userIds: ids(row.writeUsers) },
+    delete: { scope: row.deleteAccess, userIds: ids(row.deleteUsers) },
+  });
+  db.update(items).set({ audience: acc.audience, audienceUsers: acc.audienceUsers, audienceGroups: acc.audienceGroups }).where(eq(items.id, row.id)).run();
   publish({ scope: "items", action: "audience", id: row.id });
   emit(row.userId, "item.updated", { item: itemPayload(load(row.id) ?? row), change: "audience" });
   notifyShared([load(row.id)!], c.get("session"), row.audience === "selected" ? row.audienceUsers : "");
   auditRequest(c, "item.audience", true, `Changed who can read "${row.name}"`, { target: row.name, meta: { read: acc.audience } });
-  return c.json({ ok: true, audience: acc.audience, audienceUsers: acc.audienceUsers });
+  return c.json({ ok: true, audience: acc.audience, audienceUsers: acc.audienceUsers, audienceGroups: acc.audienceGroups });
 });
 
 itemRoutes.patch("/:id/content", async (c) => {
@@ -1368,6 +1397,56 @@ itemRoutes.get("/trash/list", (c) => {
   return c.json({ items: mine.map((r) => serialize(r, session, { withContent: r.type === "text" || r.type === "url", pins })) });
 });
 
+/** Trashed items the caller may restore or erase (own items; the owner sees everyone's). */
+function manageableTrash(session: SessionCtx): Item[] {
+  return db
+    .select()
+    .from(items)
+    .where(sql`${items.deletedAt} is not null`)
+    .all()
+    .filter((r) => canManage(r, session));
+}
+
+/** Erase one trashed item: its bytes, thumbnail, links, pins and link statistics. */
+function eraseItem(row: Item) {
+  for (const l of db.select({ token: shareLinks.token }).from(shareLinks).where(eq(shareLinks.itemId, row.id)).all()) deleteShareEvents(l.token);
+  db.delete(shareLinks).where(eq(shareLinks.itemId, row.id)).run();
+  db.delete(userPins).where(eq(userPins.itemId, row.id)).run();
+  if (row.storedName) deleteStoredFile(row.storedName);
+  deleteThumb(row.thumbName);
+  db.delete(items).where(eq(items.id, row.id)).run();
+}
+
+/** Restore everything in the caller's trash. */
+itemRoutes.post("/trash/restore-all", (c) => {
+  const session = c.get("session");
+  const now = Date.now();
+  // Items whose own expiry has passed would come back invisible; they stay for the sweep.
+  const rows = manageableTrash(session).filter((r) => !r.expiresAt || r.expiresAt > now);
+  if (rows.length === 0) return c.json({ ok: true, restored: 0 });
+  db.update(items).set({ deletedAt: null }).where(inArray(items.id, rows.map((r) => r.id))).run();
+  publish({ scope: "items", action: "restored" });
+  auditRequest(c, "item.restored", true, `Restored ${rows.length} item(s) from trash`, { target: "trash", meta: { count: rows.length } });
+  return c.json({ ok: true, restored: rows.length });
+});
+
+/** Empty the caller's trash for good. */
+itemRoutes.post("/trash/empty", (c) => {
+  const session = c.get("session");
+  const rows = manageableTrash(session);
+  for (const row of rows) {
+    eraseItem(row);
+    emit(row.userId, "item.deleted", { item: itemPayload(row), permanent: true });
+  }
+  if (rows.length) publish({ scope: "items", action: "purged" });
+  auditRequest(c, "item.purged", true, `Emptied the trash: ${rows.length} item(s) deleted forever`, {
+    target: "trash",
+    severity: "warn",
+    meta: { count: rows.length, bytes: rows.reduce((n, r) => n + r.size, 0) },
+  });
+  return c.json({ ok: true, purged: rows.length });
+});
+
 itemRoutes.post("/:id/restore", (c) => {
   const row = db.select().from(items).where(eq(items.id, c.req.param("id"))).limit(1).get();
   const session = c.get("session");
@@ -1384,11 +1463,7 @@ itemRoutes.delete("/:id/purge", (c) => {
   const session = c.get("session");
   if (!row || !row.deletedAt) return c.json({ error: "Not found in trash." }, 404);
   if (!canManage(row, session)) return c.json({ error: "Only the owner or uploader can delete this forever." }, 403);
-  db.delete(shareLinks).where(eq(shareLinks.itemId, row.id)).run();
-  db.delete(userPins).where(eq(userPins.itemId, row.id)).run();
-  if (row.storedName) deleteStoredFile(row.storedName);
-  deleteThumb(row.thumbName);
-  db.delete(items).where(eq(items.id, row.id)).run();
+  eraseItem(row);
   publish({ scope: "items", action: "purged", id: row.id });
   emit(row.userId, "item.deleted", { item: itemPayload(row), permanent: true });
   auditRequest(c, "item.purged", true, `Deleted "${row.name}" forever`, { target: row.name, severity: "warn" });

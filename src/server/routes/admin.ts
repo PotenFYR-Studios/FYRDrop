@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { db, dirs, purgeExpired } from "../db";
-import { items, sessions, certs, auditLog, clusterNodes, storageUnits, users, groups, groupMembers } from "../db/schema";
+import { items, sessions, certs, auditLog, clusterNodes, storageUnits, users, groups } from "../db/schema";
 import { requireOwner } from "../lib/auth";
 import { availableBytes, resolveUnitPath, listUnits, invalidateUnits, parseRef, usage, dirUsage } from "../lib/storage";
 import { readConfig, writeConfig, describeConfig, envOverride, effectivePort, effectiveNetworkMode, bootConfig, FIELDS } from "../lib/config";
@@ -15,7 +15,8 @@ import { decryptString } from "../lib/crypto";
 import { getSettings } from "../lib/settings";
 import { clientIp, type AppEnv } from "../lib/net";
 import { audit } from "./users";
-import { ensureDefaultGroup } from "../lib/groups";
+import { dissolveGroup } from "../lib/groups";
+import { publish } from "../lib/events";
 import { currentVersion, updateMode, readPending, latestRelease, stageRelease, cancelStaging, scheduleRestart, history, lastFailure, REPO } from "../lib/update";
 
 export const adminRoutes = new Hono<AppEnv>();
@@ -45,7 +46,7 @@ function orphans() {
     if (r.thumbName) keep(dirs.thumbs, path.basename(r.thumbName));
   }
   const out: { dir: string; unit: string; name: string; bytes: number }[] = [];
-  const scan = (dir: string, label: string) => {
+  const scan = (dir: string, label: string, shape: RegExp) => {
     let names: string[] = [];
     try {
       names = fs.readdirSync(dir);
@@ -55,6 +56,9 @@ function orphans() {
     const known = byDir.get(dir) ?? new Set<string>();
     for (const name of names) {
       if (known.has(name)) continue;
+      // Only files FYRDrop itself writes are candidates. A storage unit can point at a
+      // folder that already held other files; those are never ours to delete.
+      if (!shape.test(name)) continue;
       try {
         const st = fs.statSync(path.join(dir, name));
         if (!st.isFile()) continue;
@@ -71,11 +75,16 @@ function orphans() {
     const d = resolveUnitPath(u.path);
     if (seen.has(d)) continue;
     seen.add(d);
-    scan(d, u.id === "primary" ? "files" : u.name);
+    scan(d, u.id === "primary" ? "files" : u.name, STORED_NAME_RE);
   }
-  scan(dirs.thumbs, "thumbs");
+  scan(dirs.thumbs, "thumbs", THUMB_NAME_RE);
   return out;
 }
+
+/** Names produced by storedFileName(): "<safe base>-<8 hex><optional .ext>" or "file-<8 hex>". */
+const STORED_NAME_RE = /^[A-Za-z0-9._-]*-[0-9a-f]{8}(?:\.[A-Za-z0-9._-]{0,11})?$/;
+/** Names produced by the thumbnail writer. */
+const THUMB_NAME_RE = /^[A-Za-z0-9._-]+\.thumb\.webp$/;
 
 adminRoutes.get("/stats", (c) => {
   const now = Date.now();
@@ -85,7 +94,7 @@ adminRoutes.get("/stats", (c) => {
     const r = db
       .select({ n: sql<number>`count(*)`, bytes: sql<number>`coalesce(sum(${items.size}),0)`, dl: sql<number>`coalesce(sum(${items.downloads}),0)` })
       .from(items)
-      .where(sql`${items.type} = ${t} and (${items.expiresAt} is null or ${items.expiresAt} > ${now})`)
+      .where(sql`${items.type} = ${t} and ${items.replicaOf} is null and (${items.expiresAt} is null or ${items.expiresAt} > ${now})`)
       .get();
     return { type: t, count: r?.n ?? 0, bytes: r?.bytes ?? 0, downloads: r?.dl ?? 0 };
   });
@@ -294,7 +303,9 @@ function forbiddenUnitPath(resolved: string) {
   const r = norm(resolved);
   const banned = [path.join(dirs.data, "keys"), dirs.certs, dirs.thumbs, dirs.tmp, path.join(dirs.data, "tls")].map(norm);
   if (banned.some((b) => r === b || r.startsWith(b + path.sep))) return true;
-  if (r === norm(dirs.data)) return true;
+  const data = norm(dirs.data);
+  // The data folder itself, or any folder that contains it (keys, database, backups).
+  if (r === data || data.startsWith(r.endsWith(path.sep) ? r : r + path.sep)) return true;
   return listUnits().some((u) => norm(resolveUnitPath(u.path)) === r);
 }
 
@@ -763,7 +774,7 @@ adminRoutes.post("/update/stage", async (c) => {
     return c.json({ error: "This instance runs in Docker. Pull the new image and recreate the container instead." }, 409);
   }
   const result = await stageRelease(tag);
-  if (!result.ok) return c.json({ error: result.error ?? "Could not stage the update." }, 500);
+  if (!result.ok) return c.json({ error: result.error ?? "Could not stage the update." }, result.error === "Invalid release tag." ? 400 : 500);
   audit(c, "system.update-staged", true, `Staged update to ${tag}`, { severity: "warn", target: tag, meta: { from: currentVersion(), tag } });
   return c.json({ ok: true, pending: readPending() });
 });
@@ -813,10 +824,8 @@ adminRoutes.delete("/groups/:id", (c) => {
   const g = db.select().from(groups).where(eq(groups.id, c.req.param("id"))).limit(1).get();
   if (!g) return c.json({ error: "Not found." }, 404);
   if (g.isDefault === 1) return c.json({ error: "A Default group cannot be deleted." }, 400);
-  const fallback = ensureDefaultGroup(g.ownerId);
-  db.update(items).set({ groupId: fallback }).where(eq(items.groupId, g.id)).run();
-  db.delete(groupMembers).where(eq(groupMembers.groupId, g.id)).run();
-  db.delete(groups).where(eq(groups.id, g.id)).run();
-  audit(c, "group.deleted", true, `Admin deleted group "${g.name}"`, { severity: "warn", target: g.name });
+  const { moved } = dissolveGroup(g);
+  publish({ scope: "settings", action: "group-deleted" });
+  audit(c, "group.deleted", true, `Admin deleted group "${g.name}"`, { severity: "warn", target: g.name, meta: { movedItems: moved } });
   return c.json({ ok: true });
 });

@@ -5,6 +5,7 @@ import { clusterNodes, clusterUsers } from "../db/schema";
 import { requireSession } from "../lib/auth";
 import { decryptString } from "../lib/crypto";
 import { sealedFetch } from "./cluster";
+import { contentDisposition } from "../lib/content";
 import type { AppEnv } from "../lib/net";
 
 /**
@@ -70,19 +71,22 @@ remoteRoutes.get("/:nodeId/item/:id/download", async (c) => {
     const data: any = await sealedFetch(node, key, "POST", `/api/cluster-node/item-as/${encodeURIComponent(c.req.param("id"))}`, { userId: me.id }, 120_000);
     const item = data?.item;
     if (!item) return c.json({ error: "Item not found." }, 404);
-    const name = String(item.name ?? "download").replace(/["\r\n]/g, "_");
+    // Non-ASCII names must go through filename*= (a raw header value outside Latin-1 throws).
+    const name = String(item.name ?? "download").replace(/[\u0000-\u001f]/g, "_").slice(0, 200) || "download";
+    const headers = { "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff", "cache-control": "private, no-store" };
     if (item.fileData) {
       const buf = Buffer.from(item.fileData, "base64");
       return c.body(buf, 200, {
+        ...headers,
         "content-type": "application/octet-stream",
         "content-length": String(buf.byteLength),
-        "content-disposition": `attachment; filename="${name}"`,
-        "x-content-type-options": "nosniff",
+        "content-disposition": contentDisposition("attachment", name),
       });
     }
     return c.body(String(item.content ?? ""), 200, {
+      ...headers,
       "content-type": "text/plain; charset=utf-8",
-      "x-content-type-options": "nosniff",
+      "content-disposition": contentDisposition("attachment", /\.[a-z0-9]{1,8}$/i.test(name) ? name : `${name}.txt`),
     });
   } catch (err) {
     return c.json({ error: String(err).slice(0, 200) }, 502);

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { and, eq, or } from "drizzle-orm";
 import { db } from "../db";
-import { groups, groupMembers } from "../db/schema";
+import { groups, groupMembers, items } from "../db/schema";
 
 /** Every account owns one "Default" group. Items uploaded without a group land there. */
 export function ensureDefaultGroup(userId: string): string {
@@ -50,4 +50,27 @@ export function usableGroupIds(raw: unknown, userId: string): string[] {
   if (!Array.isArray(raw)) return [];
   const allowed = groupAccessSet(userId);
   return [...new Set(raw.filter((v): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v) && allowed.has(v)))].slice(0, 200);
+}
+
+/**
+ * Delete a (non-default) group. Each item in it goes back to its own uploader's
+ * Default group, so members do not lose their things to the group owner's
+ * private Default group. Items without a local uploader go to the group owner's.
+ */
+export function dissolveGroup(g: { id: string; ownerId: string }) {
+  const fallback = ensureDefaultGroup(g.ownerId);
+  const rows = db.select({ id: items.id, userId: items.userId }).from(items).where(eq(items.groupId, g.id)).all();
+  const targets = new Map<string, string>();
+  for (const r of rows) {
+    const uid = r.userId ?? "";
+    let dest = targets.get(uid);
+    if (!dest) {
+      dest = uid ? ensureDefaultGroup(uid) : fallback;
+      targets.set(uid, dest);
+    }
+    db.update(items).set({ groupId: dest }).where(eq(items.id, r.id)).run();
+  }
+  db.delete(groupMembers).where(eq(groupMembers.groupId, g.id)).run();
+  db.delete(groups).where(eq(groups.id, g.id)).run();
+  return { moved: rows.length, fallback };
 }

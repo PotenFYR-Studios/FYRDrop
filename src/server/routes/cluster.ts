@@ -28,7 +28,7 @@ import { currentPin } from "../lib/bootstrap";
 import { isHttpUrl, ITEM_TYPES } from "../lib/content";
 import { rateLimit } from "../lib/security";
 import { auditRequest, type LogInput } from "../lib/audit";
-import type { AppEnv } from "../lib/net";
+import { clientIp, type AppEnv } from "../lib/net";
 import { checkReplicas, deleteReplicas, getReplica, replicationSummary, runRebalance, setPolicy, storeReplica } from "../lib/replication";
 import { replicas } from "../db/schema";
 import { effectivePort } from "../lib/config";
@@ -222,6 +222,7 @@ clusterRoutes.get("/", (c) => {
       storageBytes: local,
       itemCount,
       encryption: "AES-256-GCM per link, keys derived with X25519",
+      sharePin: sharePinWithPeers(),
     },
     nodes: nodes.map(serializeNode),
     pending: {
@@ -235,6 +236,25 @@ clusterRoutes.get("/", (c) => {
       itemCount: itemCount + nodes.reduce((a, n) => a + n.lastItemCount, 0),
     },
   });
+});
+
+/** Whether linked instances may read this instance's PIN. Off unless the owner turns it on. */
+const SHARE_PIN_KEY = "cluster:sharePin";
+function sharePinWithPeers() {
+  return kvGet<boolean>(SHARE_PIN_KEY) === true;
+}
+
+clusterRoutes.post("/share-pin", async (c) => {
+  const body = await c.req.json<{ enabled?: boolean }>().catch(() => null);
+  if (typeof body?.enabled !== "boolean") return c.json({ error: "enabled must be true or false." }, 400);
+  kvSet(SHARE_PIN_KEY, body.enabled);
+  audit(c, "cluster.share-pin", true, body.enabled ? "Linked instances may now read the instance PIN" : "Linked instances can no longer read the instance PIN", {
+    target: "cluster",
+    severity: body.enabled ? "warn" : "info",
+    meta: { enabled: body.enabled },
+  });
+  publish({ scope: "settings", action: "cluster-share-pin" });
+  return c.json({ ok: true, sharePin: body.enabled });
 });
 
 /** Step 1: ask a discovered instance to link. Nothing is stored on our side until its admin approves. */
@@ -643,11 +663,19 @@ clusterNodeRoutes.post(
     if (db.select().from(clusterNodes).where(eq(clusterNodes.id, body.nodeId)).limit(1).get()) {
       return c.json({ error: "Already linked." }, 409);
     }
+    const waiting = pendingIncoming();
+    // Anyone can call this endpoint, so a waiting request must not be replaced by one
+    // carrying different keys (that would swap an attacker's keys in front of the admin).
+    const same = waiting.find((p) => p.nodeId === body.nodeId);
+    if (same && same.staticPub !== String(body.staticPub)) {
+      return c.json({ error: "A different link request from this node is already waiting for approval." }, 409);
+    }
+    if (!same && waiting.length >= 20) return c.json({ error: "Too many link requests are waiting. Try again later." }, 429);
     const pending: PendingIn = {
       nodeId: body.nodeId,
       name: String(body.name ?? "Peer").slice(0, 60),
       url: String(body.url).replace(/\/+$/, ""),
-      ip: c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown",
+      ip: clientIp(c),
       ephPub: String(body.ephPub),
       staticPub: String(body.staticPub),
       nonce: String(body.nonce ?? "").slice(0, 64),
@@ -827,7 +855,7 @@ export async function syncPeerPin(node: typeof clusterNodes.$inferSelect, key: B
     if (typeof data?.pin === "string" && /^\d{4,10}$/.test(data.pin)) {
       db.update(clusterNodes).set({ pinEnc: encryptString(data.pin) }).where(eq(clusterNodes.id, node.id)).run();
     } else if (data?.pin === "" && node.pinEnc) {
-      // The peer turned its instance PIN off.
+      // The peer turned its instance PIN off, or stopped sharing it.
       db.update(clusterNodes).set({ pinEnc: "" }).where(eq(clusterNodes.id, node.id)).run();
     }
   } catch {
@@ -888,9 +916,9 @@ clusterNodeRoutes.get("/manifest", requireLinked, async (c) => {
 
 clusterNodeRoutes.get("/pin", requireLinked, async (c) => {
   const { key } = c.get("clusterAuth") as any;
-  const pin = currentPin() ?? "";
-  if (!pin) return c.json(seal(key, { pin: "" }));
-  return c.json(seal(key, { pin }));
+  // The PIN is a gate for this instance; peers only see it when the owner chose to share it.
+  if (!sharePinWithPeers()) return c.json(seal(key, { pin: "", shared: false }));
+  return c.json(seal(key, { pin: currentPin() ?? "", shared: true }));
 });
 
 clusterNodeRoutes.get("/users", requireLinked, async (c) => {

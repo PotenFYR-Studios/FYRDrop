@@ -272,6 +272,7 @@ export interface ClusterOverview {
     storageBytes: number;
     itemCount: number;
     encryption: string;
+    sharePin: boolean;
   };
   nodes: ClusterNode[];
   pending: { incoming: ClusterPendingIn[]; outgoing: ClusterPendingOut[] };
@@ -614,6 +615,8 @@ export const api = {
   trash: () => req<{ items: Item[] }>("/api/items/trash/list"),
   restoreItem: (id: string) => req<{ ok: boolean }>(`/api/items/${id}/restore`, post()),
   purgeItem: (id: string) => req<{ ok: boolean }>(`/api/items/${id}/purge`, { method: "DELETE" }),
+  emptyTrash: () => req<{ ok: boolean; purged: number }>("/api/items/trash/empty", post()),
+  restoreAllTrash: () => req<{ ok: boolean; restored: number }>("/api/items/trash/restore-all", post()),
   groups: () => req<{ groups: GroupSummary[] }>("/api/groups"),
   createGroup: (p: { name: string; description?: string; color?: string }) => req<{ group: GroupSummary }>("/api/groups", post(p)),
   group: (id: string) => req<GroupDetail>(`/api/groups/${id}`),
@@ -656,6 +659,7 @@ export const api = {
     req<{ item: Item }>(`/api/items/${id}/meta`, patch(p)),
   replicateItem: (id: string) => req<{ ok: boolean; node: { id: string; name: string }; remoteId: string }>(`/api/items/${id}/replicate`, post()),
   clusterPush: (id: string, itemId: string) => req(`/api/cluster/${id}/push/${itemId}`, post()),
+  clusterSharePin: (enabled: boolean) => req<{ ok: boolean; sharePin: boolean }>("/api/cluster/share-pin", post({ enabled })),
   clusterLeave: (id: string, force = false) => req<{ ok: boolean; reclaimed: number; warning?: string }>(`/api/cluster/${id}${force ? "?force=1" : ""}`, { method: "DELETE" }),
 
   // webrtc
