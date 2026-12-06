@@ -26,6 +26,9 @@ const HISTORY = () => path.join(UPDATE_DIR(), "history.json");
 
 export type UpdateMode = "docker" | "git" | "source";
 
+/** Release tags we accept: v1.2.3, 1.2.3, 1.2.3-rc.1 (no path separators, no leading dash). */
+export const TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,40})?$/;
+
 export interface PendingUpdate {
   from: string;
   to: string;
@@ -33,6 +36,7 @@ export interface PendingUpdate {
   tag: string;
   staging?: string;
   fromCommit?: string;
+  fromRef?: string;
   createdAt: number;
 }
 
@@ -206,8 +210,9 @@ export function cleanup() {
 export async function stageRelease(tag: string): Promise<{ ok: boolean; error?: string; staging?: string }> {
   const mode = updateMode();
   if (mode === "docker") return { ok: false, error: "Docker installs update by pulling a new image." };
+  // Strict: the tag ends up in a directory name and in git/tar arguments.
+  if (!TAG_RE.test(tag)) return { ok: false, error: "Invalid release tag." };
   const version = normalizeVersion(tag);
-  if (!/^\d+\.\d+\.\d+/.test(version)) return { ok: false, error: "Invalid release tag." };
   fs.mkdirSync(STAGING_DIR(), { recursive: true });
   const fromVersion = currentVersion();
   const staging = path.join(STAGING_DIR(), version);
@@ -216,9 +221,26 @@ export async function stageRelease(tag: string): Promise<{ ok: boolean; error?: 
   const app = process.cwd();
 
   if (mode === "git") {
-    const commit = exec(["git", "rev-parse", "HEAD"], app);
-    writePending({ from: currentVersion(), to: version, mode: "git", tag, fromCommit: commit.ok ? commit.out.trim() : undefined, createdAt: Date.now() });
     fs.rmSync(staging, { recursive: true, force: true });
+    // The checkout happens in the restart helper; make sure it can succeed first.
+    const dirty = exec(["git", "status", "--porcelain", "--untracked-files=no"], app);
+    if (!dirty.ok) return { ok: false, error: `git status failed: ${dirty.out.slice(0, 200)}` };
+    if (dirty.out.trim()) return { ok: false, error: "This checkout has local changes. Commit or stash them, then try again." };
+    const fetched = exec(["git", "fetch", "--force", "origin", `refs/tags/${tag}:refs/tags/${tag}`], app, 120_000);
+    if (!fetched.ok) return { ok: false, error: `Could not fetch ${tag}: ${fetched.out.slice(0, 200)}` };
+    const target = exec(["git", "rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`], app);
+    if (!target.ok) return { ok: false, error: `The tag ${tag} was not found.` };
+    const commit = exec(["git", "rev-parse", "HEAD"], app);
+    const ref = exec(["git", "rev-parse", "--abbrev-ref", "HEAD"], app);
+    writePending({
+      from: fromVersion,
+      to: version,
+      mode: "git",
+      tag,
+      fromCommit: commit.ok ? commit.out.trim() : undefined,
+      fromRef: ref.ok ? ref.out.trim() : undefined,
+      createdAt: Date.now(),
+    });
     return { ok: true };
   }
 

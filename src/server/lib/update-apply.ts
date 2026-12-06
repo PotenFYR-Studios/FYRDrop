@@ -33,6 +33,101 @@ function writeHistory(from: string, to: string) {
   fs.writeFileSync(path.join(updateDir, "history.json"), JSON.stringify(rows.slice(0, 20), null, 2));
 }
 
+const TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,40})?$/;
+
+function run(cmd: string[], cwd: string) {
+  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", timeout: 600_000 });
+  const out = `${r.stdout?.toString() ?? ""}${r.stderr?.toString() ?? ""}`.slice(-2000);
+  if (r.exitCode !== 0) throw new Error(`${cmd.join(" ")} failed: ${out}`);
+  return out;
+}
+
+/** Rename, falling back to copy + delete across file systems. */
+function move(from: string, to: string) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  try {
+    fs.renameSync(from, to);
+  } catch (err: any) {
+    if (err?.code !== "EXDEV") throw err;
+    fs.cpSync(from, to, { recursive: true });
+    fs.rmSync(from, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Swap a staged source tree into place. The data folder (and a local .env) are
+ * carried over when they live inside the app folder, so the update never takes
+ * the instance's data with the old tree. Every step is undone on failure.
+ */
+function applySource(pending: any) {
+  const parent = path.dirname(app);
+  // Nothing may hold a directory that is about to move (Windows refuses otherwise).
+  process.chdir(parent);
+  const stamp = Date.now();
+  const staged = path.join(parent, `.fyrdrop-next-${stamp}`);
+  const old = `${app}.old-${stamp}`;
+  const relData = path.relative(app, data);
+  const dataInside = !!relData && !relData.startsWith("..") && !path.isAbsolute(relData);
+  const undo: (() => void)[] = [];
+  try {
+    move(pending.staging, staged);
+    undo.push(() => move(staged, pending.staging));
+    fs.renameSync(app, old);
+    undo.push(() => fs.renameSync(old, app));
+    fs.renameSync(staged, app);
+    undo.push(() => fs.renameSync(app, staged));
+    if (dataInside) {
+      fs.rmSync(path.join(app, relData), { recursive: true, force: true });
+      move(path.join(old, relData), path.join(app, relData));
+      undo.push(() => move(path.join(app, relData), path.join(old, relData)));
+    }
+    for (const keep of [".env"]) {
+      if (fs.existsSync(path.join(old, keep)) && !fs.existsSync(path.join(app, keep))) fs.copyFileSync(path.join(old, keep), path.join(app, keep));
+    }
+    pending.oldDir = old;
+    log(`swapped in the new release; previous tree at ${old}`);
+  } catch (err) {
+    for (const step of undo.reverse()) {
+      try {
+        step();
+      } catch (e) {
+        log(`rollback step failed: ${String(e)}`);
+      }
+    }
+    throw err;
+  } finally {
+    try {
+      process.chdir(app);
+    } catch {
+      /* app folder missing: logged by the caller */
+    }
+  }
+}
+
+/** Check out the release tag, install and build; return to the previous checkout on failure. */
+function applyGit(pending: any) {
+  if (!TAG_RE.test(pending.tag)) throw new Error(`refusing unexpected tag ${String(pending.tag).slice(0, 60)}`);
+  const back = typeof pending.fromRef === "string" && pending.fromRef && pending.fromRef !== "HEAD" ? pending.fromRef : pending.fromCommit;
+  try {
+    run(["git", "checkout", "--detach", `refs/tags/${pending.tag}`], app);
+    run(["bun", "install", "--frozen-lockfile"], app);
+    run(["bun", "run", "build"], app);
+    log(`checked out ${pending.tag} and rebuilt`);
+  } catch (err) {
+    if (back) {
+      try {
+        run(["git", "checkout", back], app);
+        run(["bun", "install", "--frozen-lockfile"], app);
+        run(["bun", "run", "build"], app);
+        log(`returned to ${back}`);
+      } catch (e) {
+        log(`could not return to ${back}: ${String(e)}`);
+      }
+    }
+    throw err;
+  }
+}
+
 async function main() {
   await sleep(1500);
   let pending: any = null;
@@ -43,26 +138,30 @@ async function main() {
     pending = {};
   }
 
-  if (pending.mode === "source" && pending.staging) {
-    const old = `${app}.old-${Date.now()}`;
+  let failed = false;
+  const fail = (what: string, err: unknown) => {
+    failed = true;
+    log(`${what}: ${String(err)}`);
     try {
-      process.chdir(data);
-      fs.renameSync(app, old);
-      fs.renameSync(pending.staging, app);
-      log(`swapped ${pending.staging} -> ${app}; previous tree at ${old}`);
-      pending.oldDir = old;
+      fs.writeFileSync(path.join(updateDir, "failed.json"), JSON.stringify({ at: Date.now(), error: `${what}: ${String(err).slice(0, 400)}` }, null, 2));
+    } catch {
+      /* data folder unreachable */
+    }
+  };
+
+  if (pending.mode === "source" && pending.staging) {
+    try {
+      applySource(pending);
     } catch (err) {
-      log(`swap failed: ${String(err)}`);
-      try {
-        if (!fs.existsSync(app)) fs.renameSync(old, app);
-      } catch {
-        /* best effort */
-      }
-      fs.writeFileSync(path.join(updateDir, "failed.json"), JSON.stringify({ at: Date.now(), error: String(err) }, null, 2));
-      return;
+      fail("update failed, previous version kept", err);
+    }
+  } else if (pending.mode === "git" && typeof pending.tag === "string") {
+    try {
+      applyGit(pending);
+    } catch (err) {
+      fail("update failed, previous version kept", err);
     }
   }
-
   // Process managers restart the service themselves; only spawn when nothing
   // else will (plain terminal, nohup, bun run start).
   let savedManaged = false;
@@ -92,22 +191,34 @@ async function main() {
     log("restart left to the process manager");
   }
 
-  if (pending.to) {
+  if (pending.to && !failed) {
     writeHistory(String(pending.from ?? ""), String(pending.to ?? ""));
     fs.rmSync(pendingPath, { force: true });
   }
-  try {
-    fs.rmSync(path.join(updateDir, "failed.json"), { force: true });
-  } catch {
-    /* none */
+  if (failed) {
+    // Keep the staged release out of the way of the next attempt, and let the UI show why.
+    fs.rmSync(pendingPath, { force: true });
+  } else {
+    try {
+      fs.rmSync(path.join(updateDir, "failed.json"), { force: true });
+    } catch {
+      /* none */
+    }
   }
 
   // Delete staged leftovers, archives and the previous tree. A locked file on
   // Windows is retried once after the new server has had time to start.
   await sleep(2500);
   const cleanup = () => {
+    // The tree just replaced stays as a rollback copy (it may hold local files the
+    // release does not); only older copies are removed.
     try {
-      if (pending.oldDir) fs.rmSync(pending.oldDir, { recursive: true, force: true });
+      const base = path.basename(app);
+      for (const name of fs.readdirSync(path.dirname(app))) {
+        const p = path.join(path.dirname(app), name);
+        if (name.startsWith(`${base}.old-`) && path.resolve(p) !== path.resolve(String(pending.oldDir ?? ""))) fs.rmSync(p, { recursive: true, force: true });
+        if (name.startsWith(".fyrdrop-next-")) fs.rmSync(p, { recursive: true, force: true });
+      }
     } catch {
       /* retry below */
     }
