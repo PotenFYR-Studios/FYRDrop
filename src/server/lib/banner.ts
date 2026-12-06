@@ -5,6 +5,7 @@ import { currentPin, initialAdminPassword } from "./bootstrap";
 import { readConfig } from "./config";
 import { listUnits } from "./storage";
 import { getSettings } from "./settings";
+import { currentVersion } from "./update";
 
 const count = (t: typeof items | typeof users | typeof sessions | typeof clusterNodes) => db.select({ n: sql<number>`count(*)` }).from(t).get()?.n ?? 0;
 
@@ -28,7 +29,9 @@ export function printBanner(opts: { port: number; scheme: "http" | "https"; urls
   const sep = () => console.log(`├${"─".repeat(W + 2)}┤`);
 
   console.log(`╭${"─".repeat(W + 2)}╮`);
-  line(`  FYRDrop · ${appName} · v1.0.0`);
+  // Name the instance only when the owner renamed it; otherwise "FYRDrop · FYRDrop".
+  const title = appName.trim() && appName.trim() !== "FYRDrop" ? `FYRDrop · ${appName.trim()}` : "FYRDrop";
+  line(`  ${title} · v${currentVersion()}`);
   sep();
   line(`Instance PIN  ${!pinOn ? "off - turn it on under Admin > Settings" : pin ?? "(hidden - showPinInLogs is off)"}`);
   if (admin) {

@@ -25,7 +25,8 @@ shareRoutes.use("*", bodyLimit({ maxSize: 8 * 1024, onError: (c) => c.json({ err
 // Token guessing / PIN brute force protection for the anonymous surface.
 shareRoutes.use("*", rateLimit({ name: "share", windowMs: 60_000, max: 120 }));
 
-const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
+// Random tokens are 8 characters; custom aliases may be as short as 3.
+const TOKEN_RE = /^[A-Za-z0-9_-]{3,64}$/;
 const GRANT_TTL = 15 * 60_000;
 
 function liveLink(token: string) {
@@ -41,7 +42,8 @@ function liveLink(token: string) {
 
 function liveItem(itemId: string) {
   const row = db.select().from(items).where(eq(items.id, itemId)).limit(1).get();
-  if (!row || (row.expiresAt && row.expiresAt <= Date.now())) return null;
+  // Trashed items and replica copies are never served through a public link.
+  if (!row || row.deletedAt || row.replicaOf || (row.expiresAt && row.expiresAt <= Date.now())) return null;
   return row;
 }
 

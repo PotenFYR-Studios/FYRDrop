@@ -282,6 +282,12 @@ export function publicUser(u: UserRow | null | undefined) {
   return { ...rest, hasPassword: !!passwordHash, recoveryCodesLeft: recoveryCodes ? recoveryCodes.split(",").filter(Boolean).length : 0 };
 }
 
+/** What other accounts may see about a person: no email, quota, block or 2FA state. */
+export function directoryUser(u: UserRow | null | undefined) {
+  if (!u) return null;
+  return { id: u.id, username: u.username, name: u.name, avatar: u.avatar, color: u.color, role: u.role };
+}
+
 /** Periodic maintenance: expired sessions, old revocations, throttle maps. */
 export function cleanupSessions() {
   const now = Date.now();

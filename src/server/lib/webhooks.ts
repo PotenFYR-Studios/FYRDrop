@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
+import http from "node:http";
+import https from "node:https";
 import { and, desc, eq, lt, sql } from "drizzle-orm";
 import { db } from "../db";
 import { users, webhookDeliveries, webhooks } from "../db/schema";
@@ -24,7 +26,10 @@ import { notify } from "./notify";
  * SSRF: targets are resolved before sending. Link-local / metadata ranges are
  * always refused. Loopback and private ranges are allowed only for hooks that
  * belong to the instance owner (home-lab integrations), never for other users.
- * Redirects are not followed.
+ * Redirects are not followed. The address check runs again inside the
+ * socket's DNS lookup, on the exact address the request connects to, so a host
+ * name that resolves to a public address for the check and to an internal one
+ * a moment later (DNS rebinding) is still refused.
  */
 
 export const EVENTS = ["item.created", "item.updated", "item.deleted", "share.created", "share.downloaded", "ping"] as const;
@@ -86,6 +91,53 @@ export async function checkTarget(rawUrl: string, allowPrivate: boolean): Promis
   return null;
 }
 
+type LookupCb = (err: Error | null, addrs?: { address: string; family: number }[]) => void;
+
+/**
+ * POST to a hook URL, connecting only to an address that passes classifyIp at
+ * connect time. No connection reuse (agent: false), so every request goes
+ * through the checked lookup. TLS is still verified against the host name.
+ */
+export function postPinned(rawUrl: string, headers: Record<string, string>, body: string, allowPrivate: boolean): Promise<number> {
+  const u = new URL(rawUrl);
+  const mod = u.protocol === "https:" ? https : http;
+  const lookup = (hostname: string, _opts: unknown, cb: LookupCb) => {
+    const host = hostname.replace(/^\[|\]$/g, "");
+    const resolve = net.isIP(host) ? Promise.resolve([{ address: host, family: net.isIP(host) }]) : dns.lookup(host, { all: true, verbatim: true });
+    resolve
+      .then((addrs) => {
+        if (addrs.length === 0) return cb(new Error(`Cannot resolve ${host}.`));
+        for (const a of addrs) {
+          const cls = classifyIp(a.address);
+          if (cls === "blocked") return cb(new Error(`${host} points to a reserved address (${a.address}).`));
+          if (cls === "private" && !allowPrivate) return cb(new Error(`${host} is on a private network (${a.address}).`));
+        }
+        cb(null, [{ address: addrs[0]!.address, family: addrs[0]!.family }]);
+      })
+      .catch(() => cb(new Error(`Cannot resolve ${host}.`)));
+  };
+  // A literal IP never goes through `lookup` (the runtime connects directly), so check it here.
+  const literal = u.hostname.replace(/^\[|\]$/g, "");
+  if (net.isIP(literal)) {
+    const cls = classifyIp(literal);
+    if (cls === "blocked") return Promise.reject(new Error(`${literal} is a reserved address.`));
+    if (cls === "private" && !allowPrivate) return Promise.reject(new Error(`${literal} is on a private network.`));
+  }
+  return new Promise((resolve, reject) => {
+    const req = mod.request(
+      u,
+      { method: "POST", agent: false, lookup: lookup as any, headers: { ...headers, "content-length": String(Buffer.byteLength(body)) }, timeout: TIMEOUT_MS },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    );
+    req.on("timeout", () => req.destroy(Object.assign(new Error("timed out"), { name: "TimeoutError" })));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
 function ownerOf(hook: Hook) {
   return db.select({ id: users.id, role: users.role, name: users.name }).from(users).where(eq(users.id, hook.userId)).get();
 }
@@ -106,11 +158,10 @@ async function deliver(hook: Hook, deliveryId: string, event: string, body: stri
     if (problem) throw new Error(problem);
     const ts = Math.floor(Date.now() / 1000);
     const secret = decryptString(hook.secretEnc);
-    const res = await fetch(hook.url, {
-      method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: {
+    // checkTarget above gives a clear message early; postPinned enforces the same rule at connect time.
+    const status = await postPinned(
+      hook.url,
+      {
         "content-type": "application/json",
         "user-agent": "FYRDrop-Webhook/1",
         "x-fyrdrop-event": event,
@@ -119,11 +170,11 @@ async function deliver(hook: Hook, deliveryId: string, event: string, body: stri
         "x-fyrdrop-signature": sign(secret, ts, body),
       },
       body,
-    });
-    statusCode = res.status;
-    ok = res.status >= 200 && res.status < 300;
-    if (!ok) error = res.status >= 300 && res.status < 400 ? "redirects are not followed" : `HTTP ${res.status}`;
-    await res.body?.cancel().catch(() => {});
+      owner.role === "owner",
+    );
+    statusCode = status;
+    ok = status >= 200 && status < 300;
+    if (!ok) error = status >= 300 && status < 400 ? "redirects are not followed" : `HTTP ${status}`;
   } catch (err: any) {
     error = err?.name === "TimeoutError" ? "timed out after 10 s" : String(err?.message ?? err).slice(0, 300);
   }

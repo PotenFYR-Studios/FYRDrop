@@ -312,7 +312,7 @@ itemRoutes.get("/pinned/all", (c) => {
   const rows = db
     .select()
     .from(items)
-    .where(and(inArray(items.id, [...pins]), or(isNull(items.expiresAt), gt(items.expiresAt, now))))
+    .where(and(inArray(items.id, [...pins]), isNull(items.deletedAt), or(isNull(items.expiresAt), gt(items.expiresAt, now))))
     .orderBy(sql`${items.createdAt} desc`)
     .all();
   return c.json({ items: rows.filter((r) => visibleTo(r, session)).map((r) => serialize(r, session, { withContent: true, pins })) });
@@ -956,6 +956,34 @@ itemRoutes.patch("/:id/meta", async (c) => {
   return c.json({ item: serialize(load(row.id)!, session, { withContent: row.type === "text" || row.type === "url" }) });
 });
 
+/* ------------------------------ Share tokens ------------------------------ */
+
+const TOKEN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"; // 56 unambiguous characters
+const TOKEN_LEN = 12; // 56^12 ≈ 2^69.7
+// Largest multiple of 56 below 256: bytes at or above it are dropped, so every character is equally likely.
+const TOKEN_CUTOFF = 256 - (256 % TOKEN_ALPHABET.length);
+
+/** Uniformly random share token (rejection sampling, no modulo bias). */
+export function randomShareToken(len = TOKEN_LEN): string {
+  let out = "";
+  while (out.length < len) {
+    for (const b of crypto.randomBytes(len * 2)) {
+      if (b >= TOKEN_CUTOFF) continue;
+      out += TOKEN_ALPHABET[b % TOKEN_ALPHABET.length];
+      if (out.length === len) break;
+    }
+  }
+  return out;
+}
+
+/** A random token no live link uses yet. */
+function freshShareToken(): string {
+  for (;;) {
+    const token = randomShareToken();
+    if (!db.select({ token: shareLinks.token }).from(shareLinks).where(eq(shareLinks.token, token)).limit(1).get()) return token;
+  }
+}
+
 /** One-click share link: reuses a live link if there is one, otherwise creates a 7 day, no-PIN link. */
 itemRoutes.post("/:id/quick-link", async (c) => {
   const row = load(c.req.param("id"));
@@ -970,12 +998,7 @@ itemRoutes.post("/:id/quick-link", async (c) => {
     .all()
     .find((l) => (!l.expiresAt || l.expiresAt > now) && (l.maxDownloads == null || l.downloads < l.maxDownloads) && !l.pinHash);
   if (existing) return c.json({ token: existing.token, url: `/s/${existing.token}`, reused: true });
-  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-  let token = "";
-  for (let attempt = 0; attempt < 6; attempt++) {
-    token = Array.from(crypto.randomBytes(8), (b) => alphabet[b % alphabet.length]).join("");
-    if (!db.select({ token: shareLinks.token }).from(shareLinks).where(eq(shareLinks.token, token)).limit(1).get()) break;
-  }
+  const token = freshShareToken();
   db.insert(shareLinks)
     .values({
       token,
@@ -1066,12 +1089,14 @@ itemRoutes.post("/:id/share", async (c) => {
   const row = load(c.req.param("id"));
   const session = c.get("session");
   if (!row || !visibleTo(row, session)) return c.json({ error: "Not found." }, 404);
+  // A public link widens who can read the item, so only its owner or uploader may make one
+  // (someone it was shared with "selected" or by group must not be able to publish it).
+  if (!canManage(row, session)) return c.json({ error: "Only the owner or uploader can share this." }, 403);
   const body = await c.req.json<any>().catch(() => null);
   const pin = typeof body?.pin === "string" ? body.pin.trim() : "";
   if (pin && !PIN_RE.test(pin)) return c.json({ error: "Link PIN must be 4-10 digits." }, 400);
   const maxDl = Number(body?.maxDownloads);
-  // Short, URL-safe tokens: 8 characters, or a custom alias the user picks.
-  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  // URL-safe tokens: 12 random characters, or a custom alias the user picks.
   const wanted = typeof body?.alias === "string" ? body.alias.trim() : "";
   let token = "";
   if (wanted) {
@@ -1081,11 +1106,7 @@ itemRoutes.post("/:id/share", async (c) => {
     }
     token = wanted;
   } else {
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const bytes = crypto.randomBytes(8);
-      token = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
-      if (!db.select({ token: shareLinks.token }).from(shareLinks).where(eq(shareLinks.token, token)).limit(1).get()) break;
-    }
+    token = freshShareToken();
   }
   db.insert(shareLinks)
     .values({

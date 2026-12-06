@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { groups, groupMembers, items, users } from "../db/schema";
-import { requireSession, isOwner, publicUser } from "../lib/auth";
+import { requireSession, isOwner, directoryUser } from "../lib/auth";
 import { ensureDefaultGroup, canManageGroup, isGroupMember } from "../lib/groups";
 import { auditRequest } from "../lib/audit";
 import { publish } from "../lib/events";
@@ -71,7 +71,7 @@ groupRoutes.get("/:id", (c) => {
   const g = db.select().from(groups).where(eq(groups.id, c.req.param("id"))).limit(1).get();
   if (!g || (!isGroupMember(g.id, me.id) && me.role !== "owner")) return c.json({ error: "Not found." }, 404);
   const members = db.select().from(groupMembers).where(eq(groupMembers.groupId, g.id)).all();
-  const userMap = new Map(db.select().from(users).all().map((u) => [u.id, publicUser(u)]));
+  const userMap = new Map(db.select().from(users).all().map((u) => [u.id, directoryUser(u)]));
   return c.json({
     group: serialize(g, me.id),
     members: members.map((m) => ({ ...m, user: userMap.get(m.userId) ?? null })),
@@ -131,7 +131,7 @@ groupRoutes.post("/:id/members", async (c) => {
   publish({ scope: "settings", action: "group-member" });
   auditRequest(c, "group.member-added", true, `Added ${user.name} to "${g.name}"`, { target: g.name, meta: { user: user.username } });
   if (user.id !== me.id) notify(user.id, "group.added", { title: `${me.name} added you to the group "${g.name}"`, body: g.description || "", link: "/groups" });
-  return c.json({ ok: true, member: { userId: user.id, user: publicUser(user) } }, 201);
+  return c.json({ ok: true, member: { userId: user.id, user: directoryUser(user) } }, 201);
 });
 
 groupRoutes.delete("/:id/members/:userId", (c) => {

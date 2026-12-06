@@ -809,6 +809,8 @@ function idsCsv(v: string | null | undefined) {
 
 /** Read check for an account on a linked instance. */
 function remoteVisible(row: typeof items.$inferSelect, key: string) {
+  // Trashed items and copies held for another node are not content to share.
+  if (row.deletedAt || row.replicaOf) return false;
   if (row.audience === "everyone") return true;
   if (row.audience === "selected" && idsCsv(row.audienceUsers).includes(key)) return true;
   if (row.audience === "group") {
@@ -870,7 +872,7 @@ clusterNodeRoutes.get("/manifest", requireLinked, async (c) => {
   const live = db
     .select({ id: items.id, type: items.type, name: items.name, mime: items.mime, size: items.size, uploadedBy: items.uploadedBy, createdAt: items.createdAt })
     .from(items)
-    .where(sql`${items.audience} = 'everyone' and (${items.expiresAt} is null or ${items.expiresAt} > ${now})`)
+    .where(sql`${items.audience} = 'everyone' and ${items.deletedAt} is null and ${items.replicaOf} is null and (${items.expiresAt} is null or ${items.expiresAt} > ${now})`)
     .orderBy(sql`${items.createdAt} desc`)
     .limit(1000)
     .all();
@@ -956,7 +958,7 @@ clusterNodeRoutes.post("/item-as/:id", requireLinked, async (c) => {
 clusterNodeRoutes.get("/item/:id", requireLinked, async (c) => {
   const { key } = c.get("clusterAuth") as any;
   const row = db.select().from(items).where(eq(items.id, c.req.param("id"))).limit(1).get();
-  if (!row || row.audience !== "everyone" || (row.expiresAt && row.expiresAt <= Date.now())) return c.json({ error: "Not found." }, 404);
+  if (!row || row.audience !== "everyone" || row.deletedAt || row.replicaOf || (row.expiresAt && row.expiresAt <= Date.now())) return c.json({ error: "Not found." }, 404);
   let fileData: string | null = null;
   if (row.storedName) {
     const fp = pathForRef(row.storedName);

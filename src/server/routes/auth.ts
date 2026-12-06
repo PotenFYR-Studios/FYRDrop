@@ -294,8 +294,21 @@ authRoutes.post("/account/register", rateLimit({ name: "reg", windowMs: 10 * 60_
 authRoutes.post("/account/logout", requireDevice, (c) => {
   const prev = c.get("session");
   revokeSession(prev.token);
-  const { token } = createSession({ deviceName: prev.deviceName, userAgent: c.req.header("user-agent") ?? "", ip: clientIp(c) });
-  setSessionCookie(c, token);
+  // Without the instance PIN a device with no account is only kept for a day (same as /login).
+  const ttl = getSettings()?.pinEnabled === 1 ? undefined : UNPAIRED_TTL_MS;
+  const ipInfo = clientIpInfo(c);
+  const { token } = createSession({
+    deviceName: prev.deviceName,
+    hostName: prev.hostName,
+    userAgent: c.req.header("user-agent") ?? "",
+    ip: ipInfo.ip,
+    ipSource: ipInfo.source,
+    reportedIp: prev.reportedIp,
+    mac: prev.mac,
+    deviceMeta: prev.deviceMeta,
+    ttlMs: ttl,
+  });
+  setSessionCookie(c, token, ttl);
   publish({ scope: "sessions", action: "account-logout" });
   return c.json({ ok: true });
 });
@@ -306,6 +319,8 @@ authRoutes.post("/account/password", rateLimit({ name: "pw", windowMs: 60_000, m
   const u = session.user;
   if (!u) return c.json({ error: "Sign in to your account first." }, 401);
   const body = await json<{ currentPassword?: string; newPassword?: string }>(c);
+  const wait = lockoutRemaining(`acct:${u.username}`);
+  if (wait > 0) return c.json({ error: `Too many wrong passwords. Try again in ${Math.ceil(wait / 1000)}s.` }, 429);
   if (u.passwordHash) {
     const ok = await verifySecret(typeof body?.currentPassword === "string" ? body.currentPassword : "", u.passwordHash);
     if (!ok) {
