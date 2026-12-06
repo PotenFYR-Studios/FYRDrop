@@ -94,8 +94,10 @@ const ADMIN_NAV: NavItem[] = [
 ];
 
 function navClass(isActive: boolean) {
-  return `flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-all ${
-    isActive ? "bg-indigo-500/15 text-white shadow-[inset_2px_0_0_0_#6366f1]" : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
+  return `group relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-all duration-150 ${
+    isActive
+      ? "bg-gradient-to-r from-indigo-500/20 via-indigo-500/[0.08] to-transparent font-medium text-white shadow-[inset_0_0_0_1px_rgba(129,140,248,0.18)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-gradient-to-b before:from-indigo-400 before:to-cyan-300 [&_svg]:text-indigo-300"
+      : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100 hover:translate-x-0.5"
   }`;
 }
 
@@ -175,23 +177,23 @@ function Shell({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-[#1c2334] bg-[#0d1119]/80 p-4 backdrop-blur lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col overflow-y-auto border-r border-white/[0.06] bg-gradient-to-b from-[#0e1220]/90 to-[#0a0d15]/90 p-4 backdrop-blur-xl lg:flex">
         <div className="mb-6 flex items-center gap-2.5 px-2">
           <Logo size={34} />
           <div className="min-w-0">
-            <div className="truncate font-semibold leading-tight text-white">{status?.appName ?? "FYRDrop"}</div>
+            <div className="text-gradient truncate text-[15px] font-bold leading-tight">{status?.appName ?? "FYRDrop"}</div>
             <div className="text-[10px] uppercase tracking-widest text-slate-500">secure share hub</div>
           </div>
         </div>
-        <button
-          onClick={() => window.dispatchEvent(new Event("fyrdrop:search"))}
-          className="mb-3 flex items-center gap-2 rounded-xl border border-[#2a3247] bg-white/[0.02] px-3 py-2 text-xs text-slate-400 transition hover:border-indigo-500/40 hover:text-slate-200"
-        >
-          <Icon name="search" size={14} />
-          <span className="flex-1 text-left">Search</span>
-          <kbd className="rounded border border-[#2a3247] px-1 py-0.5 text-[9px]">Ctrl K</kbd>
-        </button>
-        <div className="-mt-1 mb-3 flex justify-end">
+        <div className="mb-4 flex items-center gap-2">
+          <button
+            onClick={() => window.dispatchEvent(new Event("fyrdrop:search"))}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-slate-400 transition hover:border-indigo-400/40 hover:bg-white/[0.05] hover:text-slate-200"
+          >
+            <Icon name="search" size={14} />
+            <span className="flex-1 text-left">Search</span>
+            <kbd className="rounded-md border border-white/10 bg-black/20 px-1.5 py-0.5 text-[9px] text-slate-500">Ctrl K</kbd>
+          </button>
           <NotificationBell />
         </div>
         <nav className="space-y-0.5">
@@ -203,7 +205,7 @@ function Shell({ children }: { children: ReactNode }) {
         </nav>
         {isOwner && (
           <>
-            <div className="mb-1.5 mt-5 px-3 text-[10px] font-semibold uppercase tracking-widest text-slate-600">Admin</div>
+            <div className="mb-1.5 mt-6 flex items-center gap-2 px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">Admin<span className="h-px flex-1 bg-gradient-to-r from-white/10 to-transparent" /></div>
             <nav className="space-y-0.5">
               {ADMIN_NAV.map((n) => (
                 <NavLink key={n.to} to={n.to} className={({ isActive }) => navClass(isActive)}>
@@ -215,7 +217,7 @@ function Shell({ children }: { children: ReactNode }) {
         )}
         <div className="mt-auto space-y-2">
           <LiveIndicator status={syncStatus} />
-          <div className="relative flex items-center gap-2 rounded-xl border border-[#2a3247] p-2">
+          <div className="relative flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <Avatar user={user} size={32} />
             <button onClick={() => setMenu((m) => !m)} className="min-w-0 flex-1 text-left" aria-expanded={menu} aria-haspopup="menu">
               <div className="truncate text-sm font-medium text-white">{user?.name ?? "No profile"}</div>
@@ -234,7 +236,7 @@ function Shell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-40 flex items-center justify-between gap-3 border-b border-[#1c2334] bg-[#0b0e14]/90 px-4 py-3 backdrop-blur lg:hidden">
+        <header className="sticky top-0 z-40 flex items-center justify-between gap-3 border-b border-white/[0.06] bg-[#090c12]/80 px-4 py-3 backdrop-blur-xl lg:hidden">
           <button onClick={() => setDrawer(true)} className="rounded-lg p-2 text-slate-300 transition hover:bg-white/5" aria-label="Open menu">
             <Icon name="menu" size={20} />
           </button>
@@ -254,7 +256,7 @@ function Shell({ children }: { children: ReactNode }) {
         {drawer && (
           <div className="fixed inset-0 z-50 lg:hidden">
             <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setDrawer(false)} />
-            <aside className="anim-pop absolute left-0 top-0 flex h-full w-72 flex-col border-r border-[#232a3a] bg-[#0b0e14] p-4">
+            <aside className="anim-pop absolute left-0 top-0 flex h-full w-72 flex-col border-r border-white/10 bg-gradient-to-b from-[#0e1220] to-[#090c12] p-4">
               <div className="mb-5 flex items-center justify-between px-1">
                 <span className="flex items-center gap-2 font-semibold text-white">
                   <Logo size={26} /> {status?.appName ?? "FYRDrop"}
@@ -289,7 +291,7 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main key={loc.pathname} className="anim-page min-w-0 w-full flex-1 px-4 py-6 sm:px-6 sm:py-7 xl:px-9 2xl:px-12">
+        <main key={loc.pathname} className="anim-page mx-auto min-w-0 w-full max-w-[1600px] flex-1 px-4 py-6 sm:px-6 sm:py-8 xl:px-10 2xl:px-12">
           <Suspense fallback={<RouteFallback />}>{children}</Suspense>
         </main>
       </div>

@@ -196,8 +196,8 @@ export function BlurFade({
         opacity: in_ ? 1 : 0,
         transform: in_ ? "none" : `translateY(${y}px)`,
         filter: in_ ? "none" : "blur(6px)",
+        // The delay is already applied by the timer above; a transitionDelay here would double it.
         transition: "opacity .5s cubic-bezier(.22,1,.36,1), transform .5s cubic-bezier(.22,1,.36,1), filter .5s",
-        transitionDelay: `${delay}ms`,
       }}
     >
       {children}

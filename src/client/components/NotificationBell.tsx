@@ -65,13 +65,13 @@ export default function NotificationBell({ compact = false }: { compact?: boolea
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`relative flex items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white ${compact ? "p-2" : "h-[34px] w-[38px] border border-[#2a3247] bg-white/[0.02]"}`}
+        className={`relative flex items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white ${compact ? "p-2" : "h-[34px] w-[38px] shrink-0 rounded-xl border border-white/10 bg-white/[0.03] hover:border-indigo-400/40"}`}
         aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
         aria-expanded={open}
       >
         <Icon name="bell" size={compact ? 19 : 15} />
         {unread > 0 && (
-          <span className="absolute -right-1 -top-1 min-w-[17px] rounded-full bg-indigo-500 px-1 text-center text-[10px] font-semibold leading-[17px] text-white">
+          <span className="absolute -right-1 -top-1 min-w-[17px] rounded-full bg-gradient-to-br from-indigo-400 to-violet-500 px-1 text-center shadow-[0_0_0_2px_#0b0f18,0_4px_12px_-2px_rgba(99,102,241,0.8)] text-[10px] font-semibold leading-[17px] text-white">
             {unread > 99 ? "99+" : unread}
           </span>
         )}
@@ -80,7 +80,7 @@ export default function NotificationBell({ compact = false }: { compact?: boolea
         <div
           role="dialog"
           aria-label="Notifications"
-          className="anim-pop fixed left-3 right-3 top-14 z-[60] max-h-[70vh] overflow-hidden rounded-2xl border border-[#2a3247] bg-[#0f131c] shadow-2xl sm:left-auto sm:w-96 lg:left-64 lg:right-auto lg:top-4"
+          className="anim-pop fixed left-3 right-3 top-14 z-[60] max-h-[70vh] overflow-hidden rounded-2xl border border-white/10 bg-[#0e121c]/95 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl sm:left-auto sm:w-96 lg:left-[17rem] lg:right-auto lg:top-4"
         >
           <div className="flex items-center gap-2 border-b border-[#1c2334] px-4 py-3">
             <span className="flex-1 text-sm font-semibold text-white">Notifications</span>

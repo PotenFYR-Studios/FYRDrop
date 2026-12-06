@@ -456,7 +456,7 @@ export default function Files() {
                 e.stopPropagation();
                 folderRef.current?.click();
               }}
-              className="rounded-lg border border-[#2a3247] px-2.5 py-1 text-[11px] text-slate-400 transition hover:text-slate-200"
+              className="whitespace-nowrap rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-400 transition hover:border-indigo-400/40 hover:text-slate-200"
             >
               Upload folder
             </button>

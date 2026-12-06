@@ -72,10 +72,11 @@ export function Btn({
   const base = "inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-150 active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none";
   const sizes = { sm: "px-3 py-1.5 text-xs", md: "px-4 py-2 text-sm", lg: "px-5 py-2.5 text-base" };
   const variants = {
-    primary: "bg-indigo-600 text-white hover:bg-indigo-500 shadow-lg shadow-indigo-950/50",
+    primary:
+      "bg-gradient-to-b from-indigo-500 to-indigo-600 text-white border border-indigo-400/30 shadow-[0_8px_24px_-10px_rgba(99,102,241,0.85),inset_0_1px_0_rgba(255,255,255,0.18)] hover:from-indigo-400 hover:to-indigo-500 hover:shadow-[0_10px_30px_-10px_rgba(99,102,241,1),inset_0_1px_0_rgba(255,255,255,0.22)]",
     ghost: "text-slate-300 hover:text-white hover:bg-white/5 border border-transparent",
-    danger: "bg-red-600/90 text-white hover:bg-red-500",
-    soft: "bg-white/5 text-slate-200 hover:bg-white/10 border border-[#2a3247]",
+    danger: "bg-gradient-to-b from-red-500 to-red-600 text-white border border-red-400/30 shadow-[0_8px_24px_-12px_rgba(239,68,68,0.8)] hover:from-red-400 hover:to-red-500",
+    soft: "bg-white/[0.04] text-slate-200 hover:bg-white/[0.08] hover:border-indigo-400/30 border border-white/10",
   };
   const cls = `${base} ${sizes[size]} ${variants[variant]} ${disabled && href ? "pointer-events-none opacity-40" : ""} ${className}`;
   if (href) {
@@ -133,7 +134,7 @@ export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...props}
-      className={`w-full rounded-xl border border-[#2a3247] bg-[#12161f] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 ${props.className ?? ""}`}
+      className={`w-full rounded-xl border border-white/10 bg-[#0d111a]/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition hover:border-white/20 focus:border-indigo-400/70 focus:bg-[#0f1420] focus:ring-4 focus:ring-indigo-500/15 ${props.className ?? ""}`}
     />
   );
 }
@@ -142,7 +143,7 @@ export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
   return (
     <textarea
       {...props}
-      className={`w-full rounded-xl border border-[#2a3247] bg-[#12161f] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 ${props.className ?? ""}`}
+      className={`w-full rounded-xl border border-white/10 bg-[#0d111a]/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition hover:border-white/20 focus:border-indigo-400/70 focus:bg-[#0f1420] focus:ring-4 focus:ring-indigo-500/15 ${props.className ?? ""}`}
     />
   );
 }
@@ -164,20 +165,21 @@ export function Badge({ children, tone = "default" }: { children: ReactNode; ton
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-3 border-b border-[#1b2230] pb-4">
+    <div className="relative mb-7 flex flex-wrap items-end justify-between gap-3 pb-5">
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-white">{title}</h1>
-        {subtitle && <p className="mt-1 max-w-3xl text-sm text-slate-400">{subtitle}</p>}
+        <h1 className="text-gradient text-[1.7rem] font-bold leading-tight tracking-tight sm:text-3xl">{title}</h1>
+        {subtitle && <p className="mt-1.5 max-w-3xl text-sm text-slate-400">{subtitle}</p>}
       </div>
-      {actions && <div className="flex shrink-0 gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-indigo-500/50 via-white/10 to-transparent" />
     </div>
   );
 }
 
 export function Empty({ icon = "folder", title, hint }: { icon?: IconName; title: string; hint?: string }) {
   return (
-    <div className="anim-pop flex items-center gap-4 rounded-2xl border border-dashed border-[#2a3247] px-5 py-7">
-      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#2a3247] bg-white/[0.03] text-slate-500">
+    <div className="anim-pop flex items-center gap-4 rounded-2xl border border-dashed border-white/10 bg-white/[0.015] px-5 py-7">
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-indigo-400/20 bg-gradient-to-br from-indigo-500/15 to-cyan-400/5 text-indigo-300">
         <Icon name={icon} size={22} />
       </div>
       <div className="min-w-0">
@@ -207,9 +209,9 @@ export function Modal({ open, onClose, title, children, wide }: { open: boolean;
   // Portal: page wrappers animate with transforms, which would otherwise turn
   // this fixed overlay into a positioned child and clip it.
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#05070b]/75 p-4 backdrop-blur-md" onClick={onClose}>
       <div
-        className={`anim-pop glass max-h-[90vh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-2xl p-6 shadow-2xl`}
+        className={`anim-pop glass max-h-[90vh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-2xl p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9),0_0_0_1px_rgba(129,140,248,0.12)]`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
@@ -251,19 +253,30 @@ export function Steps({ steps, current }: { steps: string[]; current: number }) 
 }
 
 /* ---------- Charts (pure SVG) ---------- */
-export function StatCard({ label, value, sub, icon }: { label: string; value: string | number; sub?: string; icon?: IconName }) {
+const STAT_TONES = {
+  indigo: { tile: "from-indigo-500/25 to-indigo-500/5 border-indigo-400/25 text-indigo-200", glow: "bg-indigo-500" },
+  cyan: { tile: "from-cyan-400/25 to-cyan-400/5 border-cyan-300/25 text-cyan-200", glow: "bg-cyan-400" },
+  emerald: { tile: "from-emerald-400/25 to-emerald-400/5 border-emerald-300/25 text-emerald-200", glow: "bg-emerald-400" },
+  violet: { tile: "from-violet-500/25 to-violet-500/5 border-violet-400/25 text-violet-200", glow: "bg-violet-500" },
+  amber: { tile: "from-amber-400/25 to-amber-400/5 border-amber-300/25 text-amber-200", glow: "bg-amber-400" },
+} as const;
+export type StatTone = keyof typeof STAT_TONES;
+
+export function StatCard({ label, value, sub, icon, tone = "indigo" }: { label: string; value: string | number; sub?: string; icon?: IconName; tone?: StatTone }) {
+  const t = STAT_TONES[tone];
   return (
-    <Card className="hover-lift p-5">
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="text-xs font-medium uppercase tracking-wide text-slate-400">{label}</div>
-          <div className="mt-1.5 text-2xl font-semibold text-white">
+    <Card className="hover-lift relative h-full overflow-hidden p-4 sm:p-5">
+      <div className={`glow-blob -right-10 -top-12 ${t.glow}`} />
+      <div className="relative flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">{label}</div>
+          <div className="mt-2 whitespace-nowrap text-2xl font-bold leading-none tracking-tight text-white tabular-nums sm:text-[1.7rem]">
             {typeof value === "number" ? <NumberTicker value={value} /> : value}
           </div>
-          {sub && <div className="mt-1 text-xs text-slate-500">{sub}</div>}
+          {sub && <div className="mt-2 text-xs text-slate-500">{sub}</div>}
         </div>
         {icon && (
-          <div className="rounded-xl border border-[#2a3247] bg-white/[0.03] p-2.5 text-indigo-300">
+          <div className={`hidden shrink-0 rounded-xl border bg-gradient-to-br p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] sm:block ${t.tile}`}>
             <Icon name={icon} size={20} />
           </div>
         )}
@@ -424,7 +437,7 @@ export function LiveIndicator({ status }: { status: SyncStatus }) {
   return (
     <div
       title={map.label}
-      className="flex items-center gap-2 rounded-lg border border-[#232a3a] bg-white/[0.02] px-2.5 py-1.5 text-[11px] text-slate-400"
+      className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-slate-400"
     >
       <span className="relative flex h-2 w-2">
         {status === "online" && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full ${map.ring} opacity-50`} />}
