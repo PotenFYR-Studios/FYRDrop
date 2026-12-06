@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, humanSize, timeAgo } from "../api";
-import { useAuth } from "../App";
+import { useAuth, useCan } from "../App";
 import { Icon } from "../icons";
 import { Badge, Btn, Card, Empty, Input, PageHeader, Spinner, useToast } from "../ui";
 
@@ -8,7 +8,7 @@ import { Badge, Btn, Card, Empty, Input, PageHeader, Spinner, useToast } from ".
 export default function Network() {
   const { user } = useAuth();
   const { push } = useToast();
-  const isOwner = user?.role === "owner";
+  const isOwner = useCan()("cluster.manage");
   const [data, setData] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
   const [saving, setSaving] = useState(false);
@@ -102,7 +102,7 @@ export default function Network() {
           <Badge tone="info">{nodes.length}</Badge>
         </div>
         {nodes.length === 0 ? (
-          <Empty icon="globe" title="No peer nodes" hint={isOwner ? "Link another FYRDrop in Admin → Cluster." : "Ask the owner to link another FYRDrop instance."} />
+          <Empty icon="globe" title="No peer nodes" hint={isOwner ? "Link another FYRDrop in Admin → Cluster." : "Ask an administrator to link another FYRDrop instance."} />
         ) : (
           <div className="space-y-2">
             {nodes.map((n: any) => (

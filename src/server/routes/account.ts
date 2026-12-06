@@ -12,7 +12,8 @@ import {
 import { isoBase64URL, isoUint8Array } from "@simplewebauthn/server/helpers";
 import { db } from "../db";
 import { passwordResets, users, webauthnCredentials } from "../db/schema";
-import { requireDevice, requireOwner, requireSession, revokeUserSessions, type UserRow } from "../lib/auth";
+import { requireDevice, requireSession, revokeUserSessions, type UserRow } from "../lib/auth";
+import { canManageAccount, requirePerm } from "../lib/permissions";
 import { encryptString, decryptString } from "../lib/crypto";
 import { hashSecret, verifySecret, validatePassword } from "../lib/secrets";
 import { rateLimit, recordFailure, clearFailures, lockoutRemaining } from "../lib/security";
@@ -309,14 +310,15 @@ accountRoutes.post("/passkeys/:id/delete", requireSession, async (c) => {
 });
 
 /** Owner: clear every second factor of an account that lost its devices. */
-accountRoutes.post("/admin/:userId/reset-2fa", requireOwner, (c) => {
+accountRoutes.post("/admin/:userId/reset-2fa", requireSession, requirePerm("users.manage"), (c) => {
   const id = c.req.param("userId");
   const u = db.select().from(users).where(eq(users.id, id)).get();
   if (!u) return c.json({ error: "No such account." }, 404);
+  if (u.id !== c.get("session").user?.id && !canManageAccount(c, u)) return c.json({ error: "Only the superadmin can change another admin's account." }, 403);
   db.update(users).set({ totpSecret: null, totpEnabled: 0, recoveryCodes: "" }).where(eq(users.id, id)).run();
   db.delete(webauthnCredentials).where(eq(webauthnCredentials.userId, id)).run();
   const kicked = revokeUserSessions(id);
-  securityNote(id, "The owner reset your two-step sign-in");
+  securityNote(id, "An administrator reset your two-step sign-in");
   auditRequest(c, "account.2fa-reset", true, `Two-factor sign-in reset for ${u.name}`, { target: u.username ?? "", severity: "warn", meta: { signedOutDevices: kicked } });
   return c.json({ ok: true });
 });

@@ -5,7 +5,8 @@ import { db } from "../db";
 import { sessions, users } from "../db/schema";
 import { publish } from "../lib/events";
 import { encryptString } from "../lib/crypto";
-import { forgetInitialPassword, currentPin } from "../lib/bootstrap";
+import { forgetInitialPassword, currentPin, ownerNeedsSetup, ownerAccount, checkSetupCode } from "../lib/bootstrap";
+import { perms, requirePerm } from "../lib/permissions";
 import {
   createSession,
   setSessionCookie,
@@ -14,9 +15,13 @@ import {
   revokeUserSessions,
   sessionFromContext,
   requireDevice,
-  requireOwner,
+  requireSession,
   publicUser,
+  requestIsLocal,
+  ownerBlockedHere,
+  OWNER_LOCAL_ERROR,
 } from "../lib/auth";
+import { currentVersion } from "../lib/update";
 import { clientIp, clientIpInfo } from "../lib/net";
 import { getSettings, updateSettings } from "../lib/settings";
 import { hashSecret, verifySecret, PIN_RE, USERNAME_RE, normalizeUsername, validatePassword } from "../lib/secrets";
@@ -34,7 +39,6 @@ export const authRoutes = new Hono<AppEnv>();
 // Auth payloads are tiny; refuse anything big before parsing (cheap DoS guard).
 authRoutes.use("*", bodyLimit({ maxSize: 512 * 1024, onError: (c) => c.json({ error: "Payload too large." }, 413) }));
 
-const VERSION = "1.0.0";
 
 type AuditExtra = Omit<LogInput, "event" | "ok" | "detail" | "ip">;
 
@@ -49,15 +53,21 @@ async function json<T>(c: Context): Promise<T | null> {
 /** Public: instance identity for the login screen. No side effects. */
 authRoutes.get("/status", (c) => {
   const s = getSettings();
+  const setup = !!s && ownerNeedsSetup();
   return c.json({
     needsSetup: !s,
+    /** First run: the superadmin has no password yet. */
+    needsOwnerSetup: setup,
+    /** During setup: whether this request comes from the host machine (no setup code needed). */
+    setupLocal: setup ? requestIsLocal(c) : undefined,
+    ownerUsername: setup ? (ownerAccount()?.username ?? "admin") : undefined,
     appName: s?.appName ?? "FYRDrop",
     ownerName: s?.ownerName ?? "",
     maxUploadMb: s?.maxUploadMb ?? effectiveDefaultMaxUploadMb(),
     registrationOpen: s ? s.registrationOpen === 1 : true,
     /** Whether a device has to enter the instance PIN before the sign-in screen. */
     pinRequired: s?.pinEnabled === 1,
-    version: VERSION,
+    version: currentVersion(),
   });
 });
 
@@ -77,8 +87,69 @@ authRoutes.get("/device", rateLimit({ name: "deviceinfo", windowMs: 60_000, max:
   });
 });
 
-/** Legacy first-run wizard. The instance is provisioned at boot, so this only reports that. */
-authRoutes.post("/setup", (c) => c.json({ error: "This instance is already set up. Sign in instead." }, 409));
+/**
+ * First-run setup: choose the superadmin password. No PIN is asked (the PIN
+ * is optional and off on a new instance). From the host machine nothing else
+ * is needed; from another device the one-time setup code from the console or
+ * the tray icon proves the person has access to the host.
+ */
+authRoutes.post("/setup", rateLimit({ name: "setup", windowMs: 60_000, max: 10 }), async (c) => {
+  if (!getSettings()) return c.json({ error: "The server is still starting. Reload in a moment." }, 503);
+  if (!ownerNeedsSetup()) return c.json({ error: "This instance is already set up. Sign in instead." }, 409);
+  const owner = ownerAccount();
+  if (!owner) return c.json({ error: "The superadmin account is missing. Restart the server." }, 500);
+  const body = await json<{ password?: string; setupCode?: string; name?: string; deviceName?: string }>(c);
+  const local = requestIsLocal(c);
+  if (!local) {
+    const lockKey = `setup:${clientIp(c)}`;
+    const wait = lockoutRemaining(lockKey);
+    if (wait > 0) return c.json({ error: `Too many wrong codes. Try again in ${Math.ceil(wait / 1000)}s.` }, 429);
+    if (!checkSetupCode(body?.setupCode)) {
+      recordFailure(lockKey);
+      audit(c, "setup.code-rejected", false, "Wrong setup code for first-run setup", { severity: "warn", target: "superadmin" });
+      return c.json({ error: "That setup code is not right. It is shown in the server console and in the tray icon menu.", needsSetupCode: true }, 401);
+    }
+    clearFailures(lockKey);
+  }
+  const pwErr = validatePassword(body?.password);
+  if (pwErr) return c.json({ error: pwErr }, 400);
+  // The superadmin can do everything: ask a bit more than of a normal account.
+  if (body!.password!.length < 10 || !/[a-z]/i.test(body!.password!) || !/[^a-z]/i.test(body!.password!)) {
+    return c.json({ error: "The superadmin password needs at least 10 characters with letters and at least one digit or symbol." }, 400);
+  }
+  if (owner.username && body!.password!.toLowerCase().includes(owner.username)) return c.json({ error: "Password must not contain the username." }, 400);
+  const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 40) : owner.name;
+  // Re-check after the slow hash so two parallel requests cannot both win.
+  const hash = await hashSecret(body!.password!);
+  if (!ownerNeedsSetup()) return c.json({ error: "This instance is already set up. Sign in instead." }, 409);
+  db.update(users).set({ passwordHash: hash, mustChangePassword: 0, name, lastSeenAt: Date.now() }).where(eq(users.id, owner.id)).run();
+  forgetInitialPassword();
+  // Sign this browser straight in as the superadmin.
+  const prev = sessionFromContext(c);
+  if (prev && !prev.apiKey) revokeSession(prev.token);
+  const ipInfo = clientIpInfo(c);
+  const ua = c.req.header("user-agent") ?? "";
+  const identity = await identifyDevice({ ua, ip: ipInfo.ip, hints: body?.deviceName ? { name: body.deviceName } : undefined });
+  const { token } = createSession({
+    deviceName: identity.name,
+    hostName: identity.hostName,
+    userAgent: ua,
+    ip: ipInfo.ip,
+    ipSource: ipInfo.source,
+    mac: identity.mac,
+    deviceMeta: JSON.stringify(identity.meta),
+    userId: owner.id,
+  });
+  setSessionCookie(c, token);
+  audit(c, "setup.completed", true, `First-run setup finished on "${identity.name}"${local ? " (host machine)" : " with the setup code"}`, {
+    actor: { id: owner.id, name },
+    target: owner.username ?? "admin",
+    severity: "warn",
+  });
+  publish({ scope: "settings", action: "setup-complete" });
+  const fresh = db.select().from(users).where(eq(users.id, owner.id)).get();
+  return c.json({ ok: true, user: publicUser(fresh) });
+});
 
 /** A device that only registered itself (no PIN, no account yet) is kept for a day. */
 const UNPAIRED_TTL_MS = 24 * 60 * 60_000;
@@ -172,6 +243,8 @@ authRoutes.get("/me", requireDevice, (c) => {
     mac: session.mac,
     user: publicUser(u),
     mustChangePassword: !!u && (!!u.mustChangePassword || !u.passwordHash),
+    permissions: u && !(u.role === "owner" && ownerBlockedHere(c)) ? [...perms(c)] : [],
+    superadmin: u?.role === "owner",
   });
 });
 
@@ -211,6 +284,10 @@ authRoutes.post("/account/login", rateLimit({ name: "acct", windowMs: 60_000, ma
     audit(c, "account.login-failed", false, `Wrong password for "${username}"`, { actor: { name: username }, target: username, meta: { device: c.get("session").deviceName } });
     return c.json({ error: "Wrong username or password." }, 401);
   }
+  if (u.role === "owner" && ownerBlockedHere(c)) {
+    audit(c, "account.login-blocked", false, `Superadmin sign-in refused from ${clientIp(c)} (host machine only)`, { actor: { id: u.id, name: u.name }, target: username, severity: "warn" });
+    return c.json({ error: OWNER_LOCAL_ERROR, ownerLocalOnly: true }, 403);
+  }
   if (u.isBlocked) {
     audit(c, "account.login-blocked", false, `Blocked account "${username}" tried to sign in`, { actor: { name: username }, target: username, meta: { device: c.get("session").deviceName } });
     return c.json({ error: "This account has been blocked by the administrator." }, 403);
@@ -228,6 +305,8 @@ authRoutes.post("/account/login", rateLimit({ name: "acct", windowMs: 60_000, ma
 
 /** Rotate into the account and answer like a completed sign-in (shared with the 2FA step). */
 export function finishAccountLogin(c: Context, u: typeof users.$inferSelect, via: string) {
+  // Second factors and passkeys end here too: the host-only rule applies to every route in.
+  if (u.role === "owner" && ownerBlockedHere(c)) return c.json({ error: OWNER_LOCAL_ERROR, ownerLocalOnly: true }, 403);
   const device = c.get("session").deviceName;
   rotateInto(c, u.id);
   audit(c, "account.login", true, `${u.name} signed in on "${device}"${via === "password" ? "" : ` (${via})`}`, { actor: { id: u.id, name: u.name }, target: device, meta: { username: u.username, device, via } });
@@ -244,6 +323,7 @@ export function finishAccountLogin(c: Context, u: typeof users.$inferSelect, via
 /** Stage 2b - first visit: create an account (normal user). */
 authRoutes.post("/account/register", rateLimit({ name: "reg", windowMs: 10 * 60_000, max: 10 }), requireDevice, async (c) => {
   const s = getSettings();
+  if (ownerNeedsSetup()) return c.json({ error: "This instance is not set up yet. The host has to choose the superadmin password first.", needsOwnerSetup: true }, 409);
   if (s && s.registrationOpen !== 1) return c.json({ error: "New accounts are disabled by the administrator." }, 403);
   const body = await json<{ username?: string; name?: string; password?: string; avatar?: string | null; color?: string }>(c);
   const username = normalizeUsername(body?.username);
@@ -354,7 +434,7 @@ authRoutes.post("/logout", (c) => {
 });
 
 /** Owner view of instance settings, including the current PIN so it can be shown and rotated. */
-authRoutes.get("/settings", requireOwner, (c) => {
+authRoutes.get("/settings", requireSession, requirePerm("settings.manage"), (c) => {
   const s = getSettings();
   if (!s) return c.json({ error: "Setup required." }, 409);
   return c.json({
@@ -367,11 +447,14 @@ authRoutes.get("/settings", requireOwner, (c) => {
     ipWhitelist: s.ipWhitelist,
     ipWhitelistEnabled: s.ipWhitelistEnabled === 1,
     storageQuotaMb: s.storageQuotaMb,
+    ownerLocalOnly: s.ownerLocalOnly === 1,
+    superadmin: c.get("session").user?.role === "owner",
+    yourIpIsLocal: requestIsLocal(c),
   });
 });
 
 /** Instance settings (owner only): name, limits, PIN rotation, whitelist, registration. */
-authRoutes.post("/settings", requireOwner, async (c) => {
+authRoutes.post("/settings", requireSession, requirePerm("settings.manage"), async (c) => {
   const s = getSettings();
   if (!s) return c.json({ error: "Setup required." }, 409);
   const body = await json<{
@@ -385,9 +468,18 @@ authRoutes.post("/settings", requireOwner, async (c) => {
     ipWhitelistEnabled?: boolean;
     registrationOpen?: boolean;
     storageQuotaMb?: number;
+    ownerLocalOnly?: boolean;
   }>(c);
   if (!body) return c.json({ error: "Invalid body." }, 400);
   const patch: Record<string, unknown> = {};
+  if (typeof body.ownerLocalOnly === "boolean") {
+    // Only the superadmin decides where it may sign in, and never in a way that locks this session out.
+    if (c.get("session").user?.role !== "owner") return c.json({ error: "Only the superadmin can change this." }, 403);
+    if (body.ownerLocalOnly && !requestIsLocal(c)) {
+      return c.json({ error: "Turn this on from the host machine (http://localhost), otherwise you would lock yourself out." }, 400);
+    }
+    patch.ownerLocalOnly = body.ownerLocalOnly ? 1 : 0;
+  }
   if (typeof body.appName === "string") patch.appName = body.appName.trim().slice(0, 60) || "FYRDrop";
   if (typeof body.ownerName === "string") patch.ownerName = body.ownerName.trim().slice(0, 60);
   if (body.maxUploadMb !== undefined) {

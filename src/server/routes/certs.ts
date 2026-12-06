@@ -6,7 +6,10 @@ import net from "node:net";
 import path from "node:path";
 import { db, dirs } from "../db";
 import { certs } from "../db/schema";
-import { requireSession, requireOwner } from "../lib/auth";
+import { requireSession } from "../lib/auth";
+import { requirePerm } from "../lib/permissions";
+
+const requireOwner = [requireSession, requirePerm("settings.manage")] as const;
 import { generateSelfSignedAsync, parseCertPem, saveCertFiles, deleteCertFiles, keyMatchesCert } from "../lib/certs";
 import { decryptString } from "../lib/crypto";
 import { contentDisposition } from "../lib/content";
@@ -41,7 +44,7 @@ certRoutes.get("/", (c) => {
   return c.json({ certs: rows.map(serialize) });
 });
 
-certRoutes.post("/generate", requireOwner, async (c) => {
+certRoutes.post("/generate", ...requireOwner, async (c) => {
   if (!hit(`certgen:${c.get("session").token}`, 60_000, 6)) return c.json({ error: "Slow down - key generation is expensive." }, 429);
   const body = await c.req.json<any>().catch(() => null);
   const commonName = typeof body?.commonName === "string" ? body.commonName.trim().toLowerCase() : "";
@@ -81,7 +84,7 @@ certRoutes.post("/generate", requireOwner, async (c) => {
 
 certRoutes.post(
   "/upload",
-  requireOwner,
+  ...requireOwner,
   bodyLimit({ maxSize: 256 * 1024, onError: (c) => c.json({ error: "Certificate files are limited to 256 KB." }, 413) }),
   async (c) => {
     const form = await c.req.formData().catch(() => null);
@@ -134,7 +137,7 @@ certRoutes.get("/:id/cert", (c) => {
 });
 
 /** Private key download - owner only, decrypted on the fly. */
-certRoutes.get("/:id/key", requireOwner, (c) => {
+certRoutes.get("/:id/key", ...requireOwner, (c) => {
   const row = db.select().from(certs).where(eq(certs.id, c.req.param("id"))).limit(1).get();
   if (!row || !row.keyFile) return c.json({ error: "Not found." }, 404);
   const fp = path.join(dirs.certs, path.basename(row.keyFile));
@@ -150,7 +153,7 @@ certRoutes.get("/:id/key", requireOwner, (c) => {
   });
 });
 
-certRoutes.delete("/:id", requireOwner, (c) => {
+certRoutes.delete("/:id", ...requireOwner, (c) => {
   const row = db.select().from(certs).where(eq(certs.id, c.req.param("id"))).limit(1).get();
   if (!row) return c.json({ error: "Not found." }, 404);
   deleteCertFiles(row.certFile, row.keyFile);

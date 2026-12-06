@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, humanSize, timeAgo, type UserProfile } from "../../api";
 import { Icon } from "../../icons";
 import { Avatar, Badge, Btn, Card, CopyBtn, Empty, Input, Modal, PageHeader, useToast, useSync } from "../../ui";
+import { useAuth, useCan } from "../../App";
 
 type UserStat = UserProfile & {
   itemCount: number;
@@ -12,13 +13,20 @@ type UserStat = UserProfile & {
   downloads: number;
   devices: number;
   lastIp: string;
+  adminGroups?: { id: string; name: string; color: string }[];
+  isAdmin?: boolean;
+  /** False when the viewer may not act on this account (superadmin, or another admin for a delegated admin). */
+  canManage?: boolean;
 };
 
 const COLORS = ["#6366f1", "#22d3ee", "#34d399", "#fbbf24", "#f87171", "#a78bfa", "#f472b6"];
 
-/** Owner-only user management: usage stats, edit, block, sign-out, reset, delete. */
+/** Account management for the superadmin and admins with users.view / users.manage. */
 export default function Users() {
   const { push } = useToast();
+  const { user: me } = useAuth();
+  const can = useCan();
+  const mayManage = can("users.manage");
   const [users, setUsers] = useState<UserStat[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [params] = useSearchParams();
@@ -128,13 +136,19 @@ export default function Users() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium text-white">{u.name}</span>
                       {u.username && <span className="text-[11px] text-slate-500">@{u.username}</span>}
-                      <Badge tone={u.role === "owner" ? "info" : "default"}>{u.role}</Badge>
+                      {u.role === "owner" ? <Badge tone="info">superadmin</Badge> : !u.adminGroups?.length && <Badge>user</Badge>}
+                      {u.adminGroups?.map((g) => (
+                        <span key={g.id} className="rounded-full border px-2 py-0.5 text-[10px]" style={{ borderColor: `${g.color}55`, background: `${g.color}1a`, color: g.color }}>
+                          {g.name}
+                        </span>
+                      ))}
                       {u.isBlocked === 1 && <Badge tone="bad">blocked</Badge>}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
                       <span>{u.itemCount} items</span>
                       <span>{humanSize(u.storageBytes)}</span>
                       <button
+                        disabled={!mayManage || (u.canManage === false && u.id !== me?.id)}
                         onClick={async () => {
                           const raw = window.prompt(`Personal quota for ${u.name} in MB (0 = instance limit only)`, String(u.quotaMb ?? 0));
                           if (raw === null) return;
@@ -163,6 +177,7 @@ export default function Users() {
                     </div>
                   </div>
                 </div>
+                {mayManage && (u.canManage !== false || u.id === me?.id) ? (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Btn size="sm" variant="soft" onClick={() => openEdit(u)} disabled={busy}>
                     <Icon name="settings" size={13} /> Edit
@@ -198,7 +213,7 @@ export default function Users() {
                       <Icon name="fingerprint" size={13} /> Reset 2-step
                     </Btn>
                   )}
-                  {u.role !== "owner" && (
+                  {u.role !== "owner" && u.id !== me?.id && (
                     <>
                       <Btn
                         size="sm"
@@ -222,6 +237,9 @@ export default function Users() {
                     </>
                   )}
                 </div>
+                ) : (
+                  <span className="text-[11px] text-slate-600">{u.role === "owner" ? "Only the superadmin changes this account" : mayManage ? "Only the superadmin changes admins" : "View only"}</span>
+                )}
               </div>
             </Card>
           ))}

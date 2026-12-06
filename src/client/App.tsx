@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, lazy, Suspense, type ReactNode } from "react";
 import { BrowserRouter, Routes, Route, Navigate, NavLink, useLocation } from "react-router-dom";
-import { api, onAuthLost, type Status, type UserProfile } from "./api";
+import { api, onAuthLost, type Permission, type Status, type UserProfile } from "./api";
 import { Avatar, Badge, Btn, LiveIndicator, Spinner, ToastProvider, useSync, useSyncStatus } from "./ui";
 import { Icon, Logo, type IconName } from "./icons";
 import CommandPalette from "./components/CommandPalette";
@@ -8,6 +8,7 @@ import { BlurFade, DotPattern } from "./components/magic";
 import { resetSync } from "./sync";
 import Login from "./pages/Login";
 import SignIn from "./pages/SignIn";
+import Setup from "./pages/Setup";
 import NotificationBell from "./components/NotificationBell";
 
 // Route-level code splitting: the sign-in screen no longer ships the whole app,
@@ -37,6 +38,7 @@ const Users = lazy(() => import("./pages/admin/Users"));
 const Cluster = lazy(() => import("./pages/admin/Cluster"));
 const AdminGroups = lazy(() => import("./pages/admin/Groups"));
 const Backups = lazy(() => import("./pages/admin/Backups"));
+const AdminRoles = lazy(() => import("./pages/admin/Roles"));
 
 type AuthState = {
   ready: boolean;
@@ -45,6 +47,8 @@ type AuthState = {
   authed: boolean;
   user: UserProfile | null;
   mustChangePassword: boolean;
+  /** Admin permissions of the signed-in account (the superadmin holds all). */
+  permissions: Permission[];
   refresh: () => Promise<void>;
   /** Forget this device entirely (it registers again, with the PIN when one is required). */
   logout: () => Promise<void>;
@@ -57,6 +61,7 @@ const EMPTY: AuthState = {
   authed: false,
   user: null,
   mustChangePassword: false,
+  permissions: [],
   refresh: async () => {},
   logout: async () => {},
   switchAccount: async () => {},
@@ -64,7 +69,14 @@ const EMPTY: AuthState = {
 const AuthCtx = createContext<AuthState>(EMPTY);
 export const useAuth = () => useContext(AuthCtx);
 
-type NavItem = { to: string; label: string; icon: IconName; end?: boolean };
+/** `can("users.manage")` - whether the signed-in account holds an admin permission. */
+export function useCan() {
+  const { permissions, user } = useContext(AuthCtx);
+  return useCallback((p: Permission | Permission[]) => user?.role === "owner" || (Array.isArray(p) ? p : [p]).some((x) => permissions.includes(x)), [permissions, user?.role]);
+}
+
+/** perm: which admin permission shows the entry ("any" = any admin right, "superadmin" = the superadmin only). */
+type NavItem = { to: string; label: string; icon: IconName; end?: boolean; perm?: Permission | Permission[] | "any" | "superadmin" };
 
 const NAV: NavItem[] = [
   { to: "/", label: "Dashboard", icon: "dashboard", end: true },
@@ -81,17 +93,30 @@ const NAV: NavItem[] = [
   { to: "/help", label: "Help", icon: "help" },
 ];
 const ADMIN_NAV: NavItem[] = [
-  { to: "/admin/analytics", label: "Analytics", icon: "chart" },
-  { to: "/admin/devices", label: "Devices", icon: "smartphone" },
-  { to: "/admin/logs", label: "Activity", icon: "history" },
-  { to: "/admin/storage", label: "Storage", icon: "drive" },
-  { to: "/admin/users", label: "Users", icon: "users" },
-  { to: "/admin/groups", label: "Groups", icon: "users" },
-  { to: "/admin/security", label: "Security", icon: "shieldCheck" },
-  { to: "/admin/cluster", label: "Cluster", icon: "globe" },
-  { to: "/admin/backups", label: "Backups", icon: "database" },
-  { to: "/admin/settings", label: "Settings", icon: "settings" },
+  { to: "/admin/analytics", label: "Analytics", icon: "chart", perm: "any" },
+  { to: "/admin/devices", label: "Devices", icon: "smartphone", perm: "devices.manage" },
+  { to: "/admin/logs", label: "Activity", icon: "history", perm: "logs.view" },
+  { to: "/admin/storage", label: "Storage", icon: "drive", perm: "storage.manage" },
+  { to: "/admin/users", label: "Users", icon: "users", perm: ["users.view", "users.manage"] },
+  { to: "/admin/roles", label: "Admin groups", icon: "shieldCheck", perm: "superadmin" },
+  { to: "/admin/groups", label: "Groups", icon: "users", perm: "groups.manage" },
+  { to: "/admin/security", label: "Security", icon: "shield", perm: "settings.manage" },
+  { to: "/admin/cluster", label: "Cluster", icon: "globe", perm: "cluster.manage" },
+  { to: "/admin/backups", label: "Backups", icon: "database", perm: "backups.manage" },
+  { to: "/admin/settings", label: "Settings", icon: "settings", perm: ["settings.manage", "updates.manage"] },
 ];
+
+function useAdminNav(): NavItem[] {
+  const { user, permissions } = useAuth();
+  if (!user) return [];
+  const owner = user.role === "owner";
+  return ADMIN_NAV.filter((n) => {
+    if (owner) return true;
+    if (n.perm === "superadmin") return false;
+    if (n.perm === "any" || !n.perm) return permissions.length > 0;
+    return (Array.isArray(n.perm) ? n.perm : [n.perm]).some((p) => permissions.includes(p));
+  });
+}
 
 function navClass(isActive: boolean) {
   return `group relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-all duration-150 ${
@@ -121,7 +146,7 @@ function AccountMenu({ onClose }: { onClose: () => void }) {
             {user?.username ? `@${user.username}` : "no username"} · {user?.role}
           </div>
         </div>
-        {user?.role === "owner" && <Badge tone="info">owner</Badge>}
+        {user?.role === "owner" && <Badge tone="info">superadmin</Badge>}
       </div>
       <div className="my-1 h-px bg-[#1c2334]" />
       <NavLink
@@ -157,12 +182,12 @@ function Shell({ children }: { children: ReactNode }) {
   const { status, user, switchAccount, logout } = useAuth();
   const loc = useLocation();
   const syncStatus = useSyncStatus();
-  const isOwner = user?.role === "owner";
+  const adminNav = useAdminNav();
   const [drawer, setDrawer] = useState(false);
   const [menu, setMenu] = useState(false);
 
   const pageLabel =
-    [...NAV, ...(isOwner ? ADMIN_NAV : [])].find((n) => (n.end ? loc.pathname === n.to : loc.pathname.startsWith(n.to)))?.label ?? "Dashboard";
+    [...NAV, ...adminNav].find((n) => (n.end ? loc.pathname === n.to : loc.pathname.startsWith(n.to)))?.label ?? "Dashboard";
 
   useEffect(() => {
     document.title = `${pageLabel} · ${status?.appName ?? "FYRDrop"}`;
@@ -173,7 +198,7 @@ function Shell({ children }: { children: ReactNode }) {
     setMenu(false);
   }, [loc.pathname]);
 
-  const mobileItems = [...NAV, ...(isOwner ? ADMIN_NAV : [])];
+  const mobileItems = [...NAV, ...adminNav];
 
   return (
     <div className="flex min-h-screen">
@@ -203,11 +228,11 @@ function Shell({ children }: { children: ReactNode }) {
             </NavLink>
           ))}
         </nav>
-        {isOwner && (
+        {adminNav.length > 0 && (
           <>
             <div className="mb-1.5 mt-6 flex items-center gap-2 px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">Admin<span className="h-px flex-1 bg-gradient-to-r from-white/10 to-transparent" /></div>
             <nav className="space-y-0.5">
-              {ADMIN_NAV.map((n) => (
+              {adminNav.map((n) => (
                 <NavLink key={n.to} to={n.to} className={({ isActive }) => navClass(isActive)}>
                   <span className="w-4 text-center opacity-80"><Icon name={n.icon} size={17} /></span> {n.label}
                 </NavLink>
@@ -329,6 +354,8 @@ function AuthedApp() {
         <Route path="/admin/cluster" element={<Cluster />} />
         <Route path="/admin/settings" element={<AdminSettings />} />
         <Route path="/admin/backups" element={<Backups />} />
+        <Route path="/admin/roles" element={<AdminRoles />} />
+        <Route path="/admin/update" element={<Navigate to="/admin/settings#updates" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Shell>
@@ -359,9 +386,9 @@ function Root() {
   const refresh = useCallback(async () => {
     try {
       const me = await api.me();
-      setState((s) => ({ ...s, authed: true, user: me.user, mustChangePassword: me.mustChangePassword }));
+      setState((s) => ({ ...s, authed: true, user: me.user, mustChangePassword: me.mustChangePassword, permissions: me.permissions ?? [] }));
     } catch {
-      setState((s) => ({ ...s, authed: false, user: null, mustChangePassword: false }));
+      setState((s) => ({ ...s, authed: false, user: null, mustChangePassword: false, permissions: [] }));
     }
   }, []);
 
@@ -370,7 +397,7 @@ function Root() {
     resetSync();
     // The owner may have turned the instance PIN on or off since this page loaded.
     const status = await api.status().catch(() => null);
-    setState((s) => ({ ...s, status: status ?? s.status, authed: false, user: null, mustChangePassword: false }));
+    setState((s) => ({ ...s, status: status ?? s.status, authed: false, user: null, mustChangePassword: false, permissions: [] }));
   }, []);
 
   const switchAccount = useCallback(async () => {
@@ -395,7 +422,7 @@ function Root() {
       }
       try {
         const me = await api.me();
-        setState({ ready: true, status, authed: true, user: me.user, mustChangePassword: me.mustChangePassword, refresh, logout, switchAccount });
+        setState({ ready: true, status, authed: true, user: me.user, mustChangePassword: me.mustChangePassword, permissions: me.permissions ?? [], refresh, logout, switchAccount });
       } catch {
         setState({ ...EMPTY, ready: true, status, refresh, logout, switchAccount });
       }
@@ -447,6 +474,15 @@ function Root() {
             element={
               state.status?.needsSetup ? (
                 <NotProvisioned />
+              ) : state.status?.needsOwnerSetup ? (
+                <Setup
+                  status={state.status}
+                  onDone={async () => {
+                    const status = await api.status().catch(() => null);
+                    setState((s) => ({ ...s, status: status ?? s.status }));
+                    await refresh();
+                  }}
+                />
               ) : !state.authed ? (
                 <Login />
               ) : !state.user || state.mustChangePassword ? (

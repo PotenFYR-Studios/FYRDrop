@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { gt, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { clusterNodes, items, sessions, users, certs, shareLinks } from "../db/schema";
-import { requireSession, isOwner } from "../lib/auth";
+import { requireSession } from "../lib/auth";
+import { can } from "../lib/permissions";
 import { getIdentity, keyFingerprint } from "../lib/cluster";
 import { availableBytes, listUnits, localStorageBytes } from "../lib/storage";
 import { getSettings } from "../lib/settings";
@@ -23,7 +24,7 @@ const count = (q: { n: number } | undefined) => q?.n ?? 0;
 publicClusterRoutes.get("/", (c) => {
   const id = getIdentity();
   const now = Date.now();
-  const owner = isOwner(c.get("session"));
+  const owner = can(c, "cluster.manage");
   const nodes = db.select().from(clusterNodes).all();
   const itemAgg = db.select({ n: sql<number>`count(*)`, dl: sql<number>`coalesce(sum(${items.downloads}),0)` }).from(items).get();
   const localBytes = localStorageBytes();

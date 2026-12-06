@@ -3,9 +3,12 @@ import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { kv, settings, users } from "../db/schema";
 import { encryptString, decryptString } from "./crypto";
-import { randomPassword } from "./secrets";
+import fs from "node:fs";
+import path from "node:path";
+import { dirs } from "../db";
 import { invalidateSettings } from "./settings";
 import { effectiveDefaultMaxUploadMb } from "./config";
+import { ensureAdminRoles } from "./permissions";
 
 /**
  * First-boot provisioning.
@@ -13,8 +16,9 @@ import { effectiveDefaultMaxUploadMb } from "./config";
  * - Instance PIN: optional and off on a new instance. The owner turns it on
  *   under Admin -> Settings; it is then hashed for login and AES-encrypted so
  *   the owner (and the CLI banner, per config.showPinInLogs) can display it.
- * - Owner account: username "admin" with a generated one-time password that
- *   is shown in the banner until the owner signs in and replaces it.
+ * - Superadmin: username "admin", created without a password. The first visit
+ *   asks for one (see ensureOwner). Nothing is generated or printed.
+ * - Default admin groups (lib/permissions.ts).
  */
 
 export interface BootstrapResult {
@@ -36,17 +40,13 @@ export function generatePin(): string {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-function setInitialPassword(userId: string) {
-  const pw = randomPassword(14);
-  db.update(users)
-    .set({ passwordHash: Bun.password.hashSync(pw, ARGON), mustChangePassword: 1 })
-    .where(eq(users.id, userId))
-    .run();
-  const value = encryptString(pw);
-  db.insert(kv).values({ key: INITIAL_PW_KEY, value }).onConflictDoUpdate({ target: kv.key, set: { value } }).run();
-  return pw;
-}
-
+/**
+ * The superadmin ("admin") is created without a password. Until it has one the
+ * instance is in setup mode: the web page asks for the password (no PIN, no
+ * generated credentials). Requests from the host machine need nothing else;
+ * from another device the one-time setup code shown in the console and the
+ * tray is required, so whoever reaches the address first cannot claim it.
+ */
 function ensureOwner() {
   const all = db.select().from(users).all();
   let owner = all.find((u) => u.role === "owner");
@@ -57,9 +57,9 @@ function ensureOwner() {
     owner = {
       id: crypto.randomUUID(),
       username,
-      name: "Administrator",
+      name: "Superadmin",
       passwordHash: null,
-      mustChangePassword: 1,
+      mustChangePassword: 0,
       quotaMb: 0,
       avatar: AVATAR_SVG("A", "#6366f1", "#22d3ee"),
       color: "#6366f1",
@@ -75,11 +75,63 @@ function ensureOwner() {
     };
     db.insert(users).values(owner).run();
   }
-  if (!owner.passwordHash) setInitialPassword(owner.id);
+  // Older versions generated a one-time password. If it was never replaced,
+  // drop it and fall back to the setup page instead of printing credentials.
+  const legacy = db.select().from(kv).where(eq(kv.key, INITIAL_PW_KEY)).get();
+  if (legacy) {
+    if (owner.mustChangePassword) db.update(users).set({ passwordHash: null, mustChangePassword: 0 }).where(eq(users.id, owner.id)).run();
+    db.delete(kv).where(eq(kv.key, INITIAL_PW_KEY)).run();
+  }
+  if (ownerNeedsSetup()) ensureSetupCode();
+}
+
+/** The superadmin has no password yet: the instance is waiting for first-run setup. */
+export function ownerNeedsSetup(): boolean {
+  const owner = db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.role, "owner")).limit(1).get();
+  return !!owner && !owner.passwordHash;
+}
+
+export function ownerAccount() {
+  return db.select().from(users).where(eq(users.role, "owner")).limit(1).get();
+}
+
+/* ------------------------------- Setup code -------------------------------- */
+
+let setupCode: string | null = null;
+const setupCodeFile = () => path.join(dirs.data, "setup-code.txt");
+
+/** One-time code for finishing setup from another device; also written for the tray app. */
+export function ensureSetupCode(): string {
+  if (!setupCode) {
+    setupCode = Array.from({ length: 3 }, () => String(crypto.randomInt(1000, 10000))).join("-");
+    try {
+      fs.writeFileSync(setupCodeFile(), setupCode + "\n", { mode: 0o600 });
+    } catch {
+      /* the console still shows it */
+    }
+  }
+  return setupCode;
+}
+
+export function currentSetupCode(): string | null {
+  return ownerNeedsSetup() ? ensureSetupCode() : null;
+}
+
+export function checkSetupCode(input: unknown): boolean {
+  if (!setupCode || typeof input !== "string") return false;
+  const a = Buffer.from(input.replace(/\s+/g, "").trim());
+  const b = Buffer.from(setupCode);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function clearSetupCode() {
+  setupCode = null;
+  fs.rmSync(setupCodeFile(), { force: true });
 }
 
 export function ensureBootstrap(): BootstrapResult {
   const existing = db.select().from(settings).limit(1).get();
+  ensureAdminRoles();
   if (existing) {
     ensureOwner();
     if (existing.pinEnabled && !existing.pinEnc) {
@@ -122,22 +174,10 @@ export function currentPin(): string | null {
   }
 }
 
-/** The one-time owner password, while the owner still has to replace it. */
-export function initialAdminPassword(): { username: string; password: string } | null {
-  const owner = db.select().from(users).all().find((u) => u.role === "owner");
-  if (!owner || !owner.mustChangePassword) return null;
-  const row = db.select().from(kv).where(eq(kv.key, INITIAL_PW_KEY)).limit(1).get();
-  if (!row) return null;
-  try {
-    return { username: owner.username ?? "admin", password: decryptString(row.value) };
-  } catch {
-    return null;
-  }
-}
-
-/** Called once the owner chose a real password. */
+/** Called once the superadmin chose a password (kept for older call sites). */
 export function forgetInitialPassword() {
   db.delete(kv).where(eq(kv.key, INITIAL_PW_KEY)).run();
+  clearSetupCode();
 }
 
 export function storePin(pin: string) {

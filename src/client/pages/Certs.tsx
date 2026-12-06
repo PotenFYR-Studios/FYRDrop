@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useAuth } from "../App";
+import { useAuth, useCan } from "../App";
 import { api, type CertInfo } from "../api";
 import { Icon } from "../icons";
 import { Badge, Btn, Card, Empty, Input, Label, PageHeader, useToast } from "../ui";
@@ -16,7 +16,7 @@ function fmtDate(ts: number) {
 export default function Certs() {
   const { push } = useToast();
   const { user } = useAuth();
-  const isOwner = user?.role === "owner";
+  const isOwner = useCan()("settings.manage");
   const [certs, setCerts] = useState<CertInfo[]>([]);
   const [loaded, setLoaded] = useState(false);
 

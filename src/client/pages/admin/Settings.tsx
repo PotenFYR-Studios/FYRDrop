@@ -6,6 +6,7 @@ import type { UpdateCheck, UpdateStatus } from "../../api";
 import MailSettings from "../../components/MailSettings";
 import SystemConfigCard from "../../components/SystemConfigCard";
 import HttpsCard from "../../components/HttpsCard";
+import { useCan } from "../../App";
 
 /** A 6-digit suggestion from the browser's CSPRNG (rejection sampling avoids modulo bias). */
 function randomPin() {
@@ -27,6 +28,15 @@ function statusTone(status: string): "ok" | "bad" | "default" {
 /** Instance settings: identity, upload limits, the optional instance PIN, HTTP/HTTPS and system configuration. */
 export default function AdminSettings() {
   const { push } = useToast();
+  const can = useCan();
+  const mayConfigure = can("settings.manage");
+  const mayUpdate = can("updates.manage");
+
+  // superadmin access
+  const [ownerLocalOnly, setOwnerLocalOnly] = useState(false);
+  const [isSuperadmin, setIsSuperadmin] = useState(false);
+  const [onHost, setOnHost] = useState(false);
+  const [accessBusy, setAccessBusy] = useState(false);
 
   // instance
   const [appName, setAppName] = useState("");
@@ -42,9 +52,13 @@ export default function AdminSettings() {
   const [pinEnabled, setPinEnabled] = useState(false);
 
   const reload = useCallback(() => {
+    if (!mayConfigure) return;
     api
       .ownerSettings()
       .then((s) => {
+        setOwnerLocalOnly(s.ownerLocalOnly);
+        setIsSuperadmin(s.superadmin);
+        setOnHost(s.yourIpIsLocal);
         setAppName(s.appName);
         setOwnerName(s.ownerName);
         setMaxUploadMb(s.maxUploadMb);
@@ -52,9 +66,23 @@ export default function AdminSettings() {
         setPinEnabled(s.pinEnabled);
       })
       .catch((e) => push("err", e.message ?? "Failed to load settings"));
-  }, [push]);
+  }, [push, mayConfigure]);
 
   useEffect(reload, [reload]);
+
+  const setLocalOnly = async (on: boolean) => {
+    if (on && !window.confirm("Limit the superadmin to this machine? Signing in as the superadmin from any other device (phone, laptop, over the network) will be refused until you turn this off here.")) return;
+    setAccessBusy(true);
+    try {
+      await api.saveSettings({ ownerLocalOnly: on });
+      setOwnerLocalOnly(on);
+      push("ok", on ? "The superadmin now works on the host machine only" : "The superadmin can sign in from any device again");
+    } catch (e: any) {
+      push("err", e?.message ?? "Could not change this");
+    } finally {
+      setAccessBusy(false);
+    }
+  };
   useSync(reload);
 
   const saveInstance = async () => {
@@ -124,6 +152,34 @@ export default function AdminSettings() {
     <div>
       <PageHeader title="Settings" subtitle="Instance name, limits, sign-in PIN, HTTP/HTTPS and system configuration." />
 
+      {mayConfigure && isSuperadmin && (
+        <Card className="mb-6 p-5">
+          <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-white">
+            <Icon name="shieldCheck" size={15} className="text-indigo-300" />
+            Superadmin access
+            <Badge tone={ownerLocalOnly ? "warn" : "default"}>{ownerLocalOnly ? "host machine only" : "any device"}</Badge>
+          </h2>
+          <p className="mb-3 max-w-3xl text-xs leading-relaxed text-slate-500">
+            By default the superadmin signs in from any device, like every other account. Turn this on to accept the superadmin only on the machine FYRDrop runs on
+            (http://localhost / 127.0.0.1). Admins in admin groups keep working over the network, so day-to-day administration can be delegated while the keys to
+            everything stay on the host. Behind a reverse proxy this needs "trust proxy" so the real client address is known.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {ownerLocalOnly ? (
+              <Btn variant="soft" onClick={() => void setLocalOnly(false)} disabled={accessBusy}>
+                <Icon name="globe" size={15} /> Allow the superadmin on every device
+              </Btn>
+            ) : (
+              <Btn variant="soft" onClick={() => void setLocalOnly(true)} disabled={accessBusy || !onHost} title={onHost ? undefined : "Open FYRDrop on the host machine to turn this on"}>
+                <Icon name="lock" size={15} /> Host machine only
+              </Btn>
+            )}
+            {!onHost && !ownerLocalOnly && <span className="text-[11px] text-slate-500">Switch this on from the host machine (http://localhost), so you cannot lock yourself out.</span>}
+          </div>
+        </Card>
+      )}
+
+      {mayConfigure && (
       <div className="mb-6 grid gap-5 lg:grid-cols-2">
         <Card className="p-5">
           <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
@@ -225,10 +281,20 @@ export default function AdminSettings() {
         </Card>
       </div>
 
-      <HttpsCard />
-      <SystemConfigCard />
-      <MailSettings />
-      <UpdateCard />
+      )}
+
+      {mayConfigure && (
+        <>
+          <HttpsCard />
+          <SystemConfigCard />
+          <MailSettings />
+        </>
+      )}
+      {mayUpdate && (
+        <div id="updates">
+          <UpdateCard />
+        </div>
+      )}
     </div>
   );
 }

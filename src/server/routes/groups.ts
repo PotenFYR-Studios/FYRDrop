@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { groups, groupMembers, items, users } from "../db/schema";
-import { requireSession, isOwner, directoryUser } from "../lib/auth";
+import { requireSession, directoryUser } from "../lib/auth";
+import { can } from "../lib/permissions";
 import { ensureDefaultGroup, canManageGroup, isGroupMember, dissolveGroup } from "../lib/groups";
 import { auditRequest } from "../lib/audit";
 import { publish } from "../lib/events";
@@ -69,13 +70,13 @@ groupRoutes.post("/", (c) => {
 groupRoutes.get("/:id", (c) => {
   const me = c.get("session").user!;
   const g = db.select().from(groups).where(eq(groups.id, c.req.param("id"))).limit(1).get();
-  if (!g || (!isGroupMember(g.id, me.id) && me.role !== "owner")) return c.json({ error: "Not found." }, 404);
+  if (!g || (!isGroupMember(g.id, me.id) && !can(c, "groups.manage"))) return c.json({ error: "Not found." }, 404);
   const members = db.select().from(groupMembers).where(eq(groupMembers.groupId, g.id)).all();
   const userMap = new Map(db.select().from(users).all().map((u) => [u.id, directoryUser(u)]));
   return c.json({
     group: serialize(g, me.id),
     members: members.map((m) => ({ ...m, user: userMap.get(m.userId) ?? null })),
-    canManage: canManageGroup(g.id, me.id) || isOwner(c.get("session")),
+    canManage: canManageGroup(g.id, me.id) || can(c, "groups.manage"),
   });
 });
 
@@ -83,7 +84,7 @@ groupRoutes.patch("/:id", async (c) => {
   const me = c.get("session").user!;
   const g = db.select().from(groups).where(eq(groups.id, c.req.param("id"))).limit(1).get();
   if (!g) return c.json({ error: "Not found." }, 404);
-  if (!canManageGroup(g.id, me.id) && !isOwner(c.get("session"))) return c.json({ error: "Only the group owner can change it." }, 403);
+  if (!canManageGroup(g.id, me.id) && !can(c, "groups.manage")) return c.json({ error: "Only the group owner can change it." }, 403);
   const body = await c.req.json<{ name?: string; description?: string; color?: string }>().catch(() => null);
   const patch: Partial<typeof groups.$inferInsert> = {};
   if (body?.name !== undefined) {
@@ -103,7 +104,7 @@ groupRoutes.delete("/:id", (c) => {
   const me = c.get("session").user!;
   const g = db.select().from(groups).where(eq(groups.id, c.req.param("id"))).limit(1).get();
   if (!g) return c.json({ error: "Not found." }, 404);
-  if (!canManageGroup(g.id, me.id) && !isOwner(c.get("session"))) return c.json({ error: "Only the group owner can delete it." }, 403);
+  if (!canManageGroup(g.id, me.id) && !can(c, "groups.manage")) return c.json({ error: "Only the group owner can delete it." }, 403);
   if (g.isDefault === 1) return c.json({ error: "The Default group cannot be deleted." }, 400);
   const { moved, fallback } = dissolveGroup(g);
   publish({ scope: "settings", action: "group-deleted" });
@@ -116,7 +117,7 @@ groupRoutes.post("/:id/members", async (c) => {
   const me = c.get("session").user!;
   const g = db.select().from(groups).where(eq(groups.id, c.req.param("id"))).limit(1).get();
   if (!g) return c.json({ error: "Not found." }, 404);
-  if (!canManageGroup(g.id, me.id) && !isOwner(c.get("session"))) return c.json({ error: "Only the group owner can add people." }, 403);
+  if (!canManageGroup(g.id, me.id) && !can(c, "groups.manage")) return c.json({ error: "Only the group owner can add people." }, 403);
   const body = await c.req.json<{ username?: string }>().catch(() => null);
   const username = String(body?.username ?? "").trim().replace(/^@/, "").toLowerCase();
   if (!username) return c.json({ error: "Enter a username." }, 400);
@@ -138,7 +139,7 @@ groupRoutes.delete("/:id/members/:userId", (c) => {
   if (!g) return c.json({ error: "Not found." }, 404);
   const target = c.req.param("userId");
   const self = target === me.id;
-  if (!self && !canManageGroup(g.id, me.id) && !isOwner(c.get("session"))) return c.json({ error: "Only the group owner can remove people." }, 403);
+  if (!self && !canManageGroup(g.id, me.id) && !can(c, "groups.manage")) return c.json({ error: "Only the group owner can remove people." }, 403);
   if (target === g.ownerId) return c.json({ error: "The owner cannot be removed from their own group." }, 400);
   const removed = db.delete(groupMembers).where(and(eq(groupMembers.groupId, g.id), eq(groupMembers.userId, target))).returning().all();
   if (removed.length === 0) return c.json({ error: "That person is not in this group." }, 404);

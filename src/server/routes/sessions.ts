@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { sessions, users } from "../db/schema";
-import { requireSession, revokeSession, publicUser, isOwner } from "../lib/auth";
+import { requireSession, revokeSession, publicUser } from "../lib/auth";
+import { can } from "../lib/permissions";
 import { publish } from "../lib/events";
 import { auditRequest } from "../lib/audit";
 import type { AppEnv } from "../lib/net";
@@ -15,7 +16,7 @@ sessionRoutes.use("*", requireSession);
 sessionRoutes.get("/", (c) => {
   const now = Date.now();
   const me = c.get("session");
-  const owner = isOwner(me);
+  const owner = can(c, "devices.manage");
   const rows = owner ? db.select().from(sessions).all() : db.select().from(sessions).where(eq(sessions.userId, me.user!.id)).all();
   const userMap = new Map(db.select().from(users).all().map((u) => [u.id, publicUser(u)]));
   return c.json({
@@ -56,13 +57,13 @@ sessionRoutes.patch("/:token", async (c) => {
   const me = c.get("session");
   const token = c.req.param("token");
   const isCurrent = token === me.token;
-  if (!isOwner(me) && !isCurrent) return c.json({ error: "Not found." }, 404);
+  if (!can(c, "devices.manage") && !isCurrent) return c.json({ error: "Not found." }, 404);
   const row = db.select().from(sessions).where(eq(sessions.token, token)).limit(1).get();
   if (!row) return c.json({ error: "Not found." }, 404);
   const body = await c.req.json<{ macNote?: string; deviceName?: string }>().catch(() => null);
   const patch: { macNote?: string; deviceName?: string } = {};
   if (body?.macNote !== undefined) {
-    if (!isOwner(me)) return c.json({ error: "Only the owner can add MAC notes." }, 403);
+    if (!can(c, "devices.manage")) return c.json({ error: "Only device administrators can add MAC notes." }, 403);
     const mac = String(body.macNote).trim().toLowerCase();
     if (mac && !/^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/.test(mac)) return c.json({ error: "MAC must look like aa:bb:cc:dd:ee:ff." }, 400);
     patch.macNote = mac;
@@ -88,7 +89,11 @@ sessionRoutes.delete("/:token", (c) => {
   const token = c.req.param("token");
   const row = db.select().from(sessions).where(eq(sessions.token, token)).limit(1).get();
   if (!row) return c.json({ error: "Not found." }, 404);
-  if (!isOwner(me) && row.userId !== me.user?.id) return c.json({ error: "Not found." }, 404);
+  if (!can(c, "devices.manage") && row.userId !== me.user?.id) return c.json({ error: "Not found." }, 404);
+  if (row.userId && row.userId !== me.user?.id && me.user?.role !== "owner") {
+    const target = db.select({ role: users.role }).from(users).where(eq(users.id, row.userId)).get();
+    if (target?.role === "owner") return c.json({ error: "Only the superadmin can sign out the superadmin's devices." }, 403);
+  }
   revokeSession(token);
   publish({ scope: "sessions", action: "revoked" });
   auditRequest(c, "device.revoked", true, `Revoked device "${row.deviceName}"`, {

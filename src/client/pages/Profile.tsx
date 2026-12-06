@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useAuth } from "../App";
-import { api, timeAgo, type DeviceSession } from "../api";
+import { useAuth, useCan } from "../App";
+import { api, copyText, timeAgo, type DeviceSession } from "../api";
 import { Icon } from "../icons";
 import { Avatar, Badge, Btn, Card, Input, Label, Modal, PageHeader, Spinner, StatCard, useSync, useToast } from "../ui";
 import SecuritySettings from "../components/SecuritySettings";
@@ -39,6 +39,7 @@ async function resizeToDataUrl(file: File, max = 200): Promise<string> {
 
 export default function Profile() {
   const { user, refresh, switchAccount, logout } = useAuth();
+  const can = useCan();
   const { push } = useToast();
   const [name, setName] = useState("");
   const [avatar, setAvatar] = useState<string | null>(null);
@@ -263,8 +264,9 @@ export default function Profile() {
 
         {/* stats */}
         <div className="space-y-4">
-          <StatCard label="Member since" value={memberSince} icon="clock" />
-          <StatCard label="Device sessions" value={sessionCount ?? "-"} sub="Devices signed in to this account" icon="smartphone" />
+          {/* Wrapped: StatCard is h-full, which in this stacked column would stretch it over the cards below. */}
+          <div><StatCard label="Member since" value={memberSince} icon="clock" /></div>
+          <div><StatCard label="Device sessions" value={sessionCount ?? "-"} sub="Devices signed in to this account" icon="smartphone" /></div>
           <Card className="p-5">
             <div className="text-xs font-medium uppercase tracking-wide text-slate-400">Account details</div>
             <dl className="mt-3 space-y-3 text-xs">
@@ -286,13 +288,15 @@ export default function Profile() {
         </div>
       </div>
 
+      {can("settings.manage") && <InstancePinCard />}
+
       <Card className="mt-5 p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-white">Account &amp; security</h2>
             <p className="mt-1 text-xs text-slate-500">
               Signed in as <span className="text-slate-300">{user.username ? `@${user.username}` : user.name}</span> ·{" "}
-              {user.role === "owner" ? "instance owner" : "user"} · this device stays paired when you switch accounts.
+              {user.role === "owner" ? "superadmin" : "user"} · this device stays paired when you switch accounts.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -355,7 +359,7 @@ export default function Profile() {
               Every device signed in to this account. Revoking one signs it out at once.
             </p>
           </div>
-          {user.role === "owner" && (
+          {can("devices.manage") && (
             <Btn size="sm" variant="soft" href="/admin/devices">
               <Icon name="smartphone" size={13} /> All devices
             </Btn>
@@ -442,5 +446,64 @@ export default function Profile() {
         </div>
       </Modal>
     </div>
+  );
+}
+
+/**
+ * The instance PIN, for the superadmin and admins who manage settings: shown
+ * here so it can be read out or copied to the people who should get in.
+ */
+function InstancePinCard() {
+  const { push } = useToast();
+  const [state, setState] = useState<{ enabled: boolean; pin: string } | null>(null);
+  const [show, setShow] = useState(false);
+
+  const load = () =>
+    api
+      .ownerSettings()
+      .then((s) => setState({ enabled: s.pinEnabled, pin: s.pin || "" }))
+      .catch(() => setState(null));
+
+  useEffect(() => {
+    void load();
+  }, []);
+  useSync(() => void load(), { scopes: ["settings"] });
+
+  if (!state) return null;
+  const share = `${window.location.origin}\nPIN: ${state.pin}`;
+  return (
+    <Card className="mt-5 p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+            <Icon name="key" size={15} className="text-indigo-300" /> Instance PIN
+            <Badge tone={state.enabled ? "ok" : "default"}>{state.enabled ? "on" : "off"}</Badge>
+          </h2>
+          <p className="mt-1 max-w-xl text-xs leading-relaxed text-slate-500">
+            {state.enabled
+              ? "New devices type this before they see the sign-in page. Share it only with people who should get in; they still need their own account."
+              : "No PIN is asked: anyone who can reach the address sees the sign-in page. Turn it on under Admin › Settings."}
+          </p>
+        </div>
+        {state.enabled ? (
+          <div className="flex items-center gap-2">
+            <span className="mono rounded-xl border border-[#2a3247] bg-[#12161f] px-4 py-2 text-lg tracking-[0.35em] text-slate-100">{show ? state.pin : "•".repeat(Math.max(4, state.pin.length))}</span>
+            <Btn size="sm" variant="ghost" onClick={() => setShow((v) => !v)} title={show ? "Hide" : "Show"}>
+              <Icon name={show ? "eyeOff" : "eye"} size={14} />
+            </Btn>
+            <Btn size="sm" variant="soft" onClick={() => void copyText(state.pin).then((ok) => push(ok ? "ok" : "err", ok ? "PIN copied" : "Clipboard blocked"))}>
+              <Icon name="copy" size={14} /> PIN
+            </Btn>
+            <Btn size="sm" variant="soft" onClick={() => void copyText(share).then((ok) => push(ok ? "ok" : "err", ok ? "Address and PIN copied" : "Clipboard blocked"))} title="Copy the address and the PIN to send to someone">
+              <Icon name="share" size={14} /> Address + PIN
+            </Btn>
+          </div>
+        ) : (
+          <Btn size="sm" variant="soft" href="/admin/settings">
+            <Icon name="settings" size={14} /> Settings
+          </Btn>
+        )}
+      </div>
+    </Card>
   );
 }

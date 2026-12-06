@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { dirs } from "../db";
@@ -7,11 +8,22 @@ import { effectiveUpdateRepo } from "./config";
 /**
  * In-app updates.
  *
- * The instance asks the public GitHub repository for the newest release tag,
- * stages it (git checkout for a git install, downloaded source tree for a
- * plain folder), builds it, then asks for a mandatory restart. A small detached
- * helper performs the swap after the old process exits, starts the new one and
- * deletes every temporary directory it created.
+ * The instance asks the public GitHub repository for the newest release, stages
+ * it (git checkout for a git install, downloaded source tree for a plain or
+ * portable folder), builds it, then asks for a restart. A small detached helper
+ * (update-apply.ts) does the rest after the old process exits:
+ *
+ *   1. swaps the new files in place, entry by entry, keeping the replaced ones
+ *      in data/update/rollback-<time> (data, runtime, .env and the launcher
+ *      are never touched, and the folder itself never moves - Windows cannot
+ *      rename a folder that holds the running tray app or runtime);
+ *   2. waits for the new server to answer /health with the new version;
+ *   3. puts the previous files back and restarts the old version when it
+ *      does not come up in time.
+ *
+ * Downloads are checked against the release's SHA256SUMS when it ships one.
+ * While the helper works, data/update/applying.lock exists; the tray app and
+ * fyrdrop.sh wait for it to disappear before starting the server again.
  *
  * Docker is intentionally read-only here: the right way to update a container
  * is to pull the new image, so the UI shows the version and the pull command
@@ -23,6 +35,9 @@ const UPDATE_DIR = () => path.join(dirs.data, "update");
 const STAGING_DIR = () => path.join(UPDATE_DIR(), "staging");
 const PENDING = () => path.join(UPDATE_DIR(), "pending.json");
 const HISTORY = () => path.join(UPDATE_DIR(), "history.json");
+export const LOCK_FILE = () => path.join(UPDATE_DIR(), "applying.lock");
+const LATEST_FILE = () => path.join(UPDATE_DIR(), "latest.json");
+export const RUNTIME_FILE = () => path.join(dirs.data, "runtime.json");
 
 export type UpdateMode = "docker" | "git" | "source";
 
@@ -37,6 +52,8 @@ export interface PendingUpdate {
   staging?: string;
   fromCommit?: string;
   fromRef?: string;
+  /** Whether the download matched the release's SHA256SUMS ("unsigned" when it ships none). */
+  verified?: "sha256" | "unsigned";
   createdAt: number;
 }
 
@@ -46,6 +63,8 @@ export interface ReleaseInfo {
   notes: string;
   url: string;
   publishedAt: string;
+  /** Release assets (name -> download URL); empty for a bare tag. */
+  assets?: { name: string; url: string }[];
 }
 
 let currentCache: string | null = null;
@@ -143,6 +162,11 @@ export async function latestRelease(force = false): Promise<{ release: ReleaseIn
           notes: String(pick.body ?? "").slice(0, 5000),
           url: String(pick.html_url ?? `https://github.com/${REPO}/releases`),
           publishedAt: String(pick.published_at ?? ""),
+          assets: Array.isArray(pick.assets)
+            ? pick.assets
+                .filter((a: any) => typeof a?.name === "string" && typeof a?.browser_download_url === "string")
+                .map((a: any) => ({ name: String(a.name), url: String(a.browser_download_url) }))
+            : [],
         };
       }
     } else if (res.status !== 404) {
@@ -172,7 +196,45 @@ export async function latestRelease(force = false): Promise<{ release: ReleaseIn
     error = String(err).slice(0, 200);
   }
   latestCache = { at: Date.now(), value: release, error };
+  try {
+    fs.mkdirSync(UPDATE_DIR(), { recursive: true });
+    fs.writeFileSync(
+      LATEST_FILE(),
+      JSON.stringify({ checkedAt: Date.now(), current: currentVersion(), latest: release?.version ?? null, tag: release?.tag ?? null, available: !!release && isNewer(currentVersion(), release.version), error: error ?? null }, null, 2),
+    );
+  } catch {
+    /* read-only data dir */
+  }
   return { release, error };
+}
+
+export function updateAvailable(release: ReleaseInfo | null | undefined) {
+  return !!release && isNewer(currentVersion(), release.version);
+}
+
+/* ---------------------------- Download checks ----------------------------- */
+
+const ASSET_HOSTS = new Set(["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "codeload.github.com"]);
+
+async function download(url: string, dest: string, timeoutMs = 180_000) {
+  const u = new URL(url);
+  if (u.protocol !== "https:" || !ASSET_HOSTS.has(u.hostname)) throw new Error(`refusing to download from ${u.hostname}`);
+  const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(timeoutMs), headers: { "user-agent": "FYRDrop-updater" } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+}
+
+function sha256File(file: string) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+/** Expected hash for `name` from a SHA256SUMS file ("<hex>  <name>" lines). */
+export function expectedHash(sums: string, name: string): string | null {
+  for (const line of sums.split(/\r?\n/)) {
+    const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim());
+    if (m && m[2]!.trim() === name) return m[1]!.toLowerCase();
+  }
+  return null;
 }
 
 /* --------------------------------- Staging -------------------------------- */
@@ -245,15 +307,35 @@ export async function stageRelease(tag: string): Promise<{ ok: boolean; error?: 
   }
 
   const tar = path.join(UPDATE_DIR(), `${version}.tar.gz`);
+  // Prefer the release's own source archive, verified against SHA256SUMS; a bare
+  // tag (no release assets) falls back to GitHub's generated tarball over HTTPS.
+  const { release } = await latestRelease();
+  const assets = release?.tag === tag ? (release.assets ?? []) : await releaseAssets(tag);
+  const srcName = `fyrdrop-${tag}-source.tar.gz`;
+  const srcAsset = assets.find((a) => a.name === srcName);
+  const sumsAsset = assets.find((a) => a.name === "SHA256SUMS");
+  let verified: "sha256" | "unsigned" = "unsigned";
   try {
-    const res = await fetch(`https://codeload.github.com/${REPO}/tar.gz/refs/tags/${encodeURIComponent(tag)}`, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(120_000),
-      headers: { "user-agent": "FYRDrop-updater" },
-    });
-    if (!res.ok) return { ok: false, error: `Download failed (HTTP ${res.status}).` };
-    fs.writeFileSync(tar, Buffer.from(await res.arrayBuffer()));
+    if (srcAsset) {
+      await download(srcAsset.url, tar);
+      if (sumsAsset) {
+        const sumsFile = path.join(UPDATE_DIR(), `${version}.sums`);
+        await download(sumsAsset.url, sumsFile, 30_000);
+        const want = expectedHash(fs.readFileSync(sumsFile, "utf8"), srcName);
+        fs.rmSync(sumsFile, { force: true });
+        if (!want) throw new Error(`SHA256SUMS has no entry for ${srcName}`);
+        const got = sha256File(tar);
+        if (got !== want) {
+          fs.rmSync(tar, { force: true });
+          return { ok: false, error: `The download is corrupt or was tampered with (SHA-256 mismatch). Nothing was changed.` };
+        }
+        verified = "sha256";
+      }
+    } else {
+      await download(`https://codeload.github.com/${REPO}/tar.gz/refs/tags/${encodeURIComponent(tag)}`, tar);
+    }
   } catch (err) {
+    fs.rmSync(tar, { force: true });
     return { ok: false, error: `Download failed: ${String(err).slice(0, 160)}` };
   }
 
@@ -269,17 +351,60 @@ export async function stageRelease(tag: string): Promise<{ ok: boolean; error?: 
     return { ok: false, error: "The release does not look like FYRDrop." };
   }
 
-  const install = exec(["bun", "install", "--frozen-lockfile"], staging);
+  const bun = process.execPath;
+  const install = exec([bun, "install", "--frozen-lockfile"], staging);
   if (!install.ok) return { ok: false, error: `Dependency install failed: ${install.out.slice(0, 200)}` };
-  const build = exec(["bun", "run", "build"], staging);
-  if (!build.ok) return { ok: false, error: `Build failed: ${build.out.slice(0, 200)}` };
+  // Release archives may ship the built client; only build when they do not.
+  if (!fs.existsSync(path.join(staging, "dist", "public", "index.html"))) {
+    const build = exec([bun, "run", "build"], staging);
+    if (!build.ok) return { ok: false, error: `Build failed: ${build.out.slice(0, 200)}` };
+  }
   if (!fs.existsSync(path.join(staging, "dist", "public", "index.html"))) return { ok: false, error: "The build produced no frontend." };
 
-  writePending({ from: fromVersion, to: version, mode: "source", tag, staging, createdAt: Date.now() });
+  writePending({ from: fromVersion, to: version, mode: "source", tag, staging, verified, createdAt: Date.now() });
   return { ok: true, staging };
 }
 
+async function releaseAssets(tag: string): Promise<{ name: string; url: string }[]> {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`, {
+      headers: { accept: "application/vnd.github+json", "user-agent": "FYRDrop-updater" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return [];
+    const r = (await res.json()) as any;
+    return Array.isArray(r?.assets) ? r.assets.map((a: any) => ({ name: String(a.name), url: String(a.browser_download_url) })) : [];
+  } catch {
+    return [];
+  }
+}
+
+/* ------------------------- Background staging job ------------------------- */
+
+export type StageJob = { state: "idle" | "staging" | "ready" | "failed"; tag?: string; error?: string; at: number };
+let job: StageJob = { state: "idle", at: 0 };
+
+/** Stage without holding an HTTP request open for minutes (install + build). */
+export function startStaging(tag: string): StageJob {
+  if (job.state === "staging") return job;
+  job = { state: "staging", tag, at: Date.now() };
+  void stageRelease(tag)
+    .then((r) => {
+      job = r.ok ? { state: "ready", tag, at: Date.now() } : { state: "failed", tag, error: r.error, at: Date.now() };
+    })
+    .catch((err) => {
+      job = { state: "failed", tag, error: String(err).slice(0, 200), at: Date.now() };
+    });
+  return job;
+}
+
+export function stagingJob(): StageJob {
+  if (job.state === "idle" && readPending()) return { state: "ready", tag: readPending()!.tag, at: readPending()!.createdAt };
+  return job;
+}
+
 export function cancelStaging() {
+  job = { state: "idle", at: Date.now() };
   const p = readPending();
   if (p?.staging) fs.rmSync(p.staging, { recursive: true, force: true });
   try {
@@ -295,6 +420,16 @@ export function cancelStaging() {
 export function scheduleRestart() {
   const app = process.cwd();
   fs.mkdirSync(UPDATE_DIR(), { recursive: true });
+  // Written before this process exits, so a supervisor (tray app, fyrdrop.sh)
+  // that sees the server stop knows to wait for the helper instead of restarting
+  // the old files underneath it. The helper removes it.
+  let healthUrl: string | undefined;
+  try {
+    healthUrl = JSON.parse(fs.readFileSync(RUNTIME_FILE(), "utf8"))?.healthUrl;
+  } catch {
+    /* helper falls back to runtime.json of the new server */
+  }
+  fs.writeFileSync(LOCK_FILE(), JSON.stringify({ pid: process.pid, at: Date.now(), healthUrl }));
   const log = fs.openSync(path.join(UPDATE_DIR(), "apply.log"), "a");
   const child = Bun.spawn([process.execPath, path.join(app, "src", "server", "lib", "update-apply.ts"), app], {
     cwd: UPDATE_DIR(),
@@ -303,6 +438,75 @@ export function scheduleRestart() {
     env: { ...process.env, FYRDROP_APP_DIR: app },
   });
   child.unref();
+}
+
+/* ------------------------------ Runtime info ------------------------------ */
+
+/**
+ * data/runtime.json tells the tray app, fyrdrop.sh and the update helper where
+ * this server listens and which version it runs. Removed on a clean shutdown.
+ */
+export function writeRuntimeInfo(info: { port: number; scheme: "http" | "https"; host: string; urls: string[] }) {
+  const local = info.host && info.host !== "0.0.0.0" && info.host !== "::" ? (info.host.includes(":") ? `[${info.host}]` : info.host) : "127.0.0.1";
+  try {
+    fs.writeFileSync(
+      RUNTIME_FILE(),
+      JSON.stringify(
+        {
+          pid: process.pid,
+          version: currentVersion(),
+          port: info.port,
+          scheme: info.scheme,
+          localUrl: `${info.scheme}://${local === "127.0.0.1" ? "localhost" : local}:${info.port}`,
+          healthUrl: `${info.scheme}://${local}:${info.port}/health`,
+          urls: info.urls.map((u) => /https?:\/\/\S+/.exec(u)?.[0]).filter(Boolean),
+          startedAt: Date.now(),
+        },
+        null,
+        2,
+      ),
+    );
+  } catch {
+    /* read-only data dir */
+  }
+}
+
+export function clearRuntimeInfo() {
+  try {
+    const cur = JSON.parse(fs.readFileSync(RUNTIME_FILE(), "utf8"));
+    if (cur?.pid === process.pid) fs.rmSync(RUNTIME_FILE(), { force: true });
+  } catch {
+    /* none */
+  }
+}
+
+/* --------------------------- Periodic update check -------------------------- */
+
+const NOTIFIED_KEY = () => path.join(UPDATE_DIR(), "notified.json");
+
+/**
+ * Look for a new release a minute after boot and then every 6 hours, and tell
+ * the people who can install it once per version. Off with UPDATE_CHECK=0
+ * (and always off in Docker, where updates are image pulls).
+ */
+export function startUpdateWatcher(onNew: (r: ReleaseInfo) => void) {
+  if (process.env.UPDATE_CHECK === "0" || updateMode() === "docker") return;
+  const tick = async () => {
+    const { release } = await latestRelease(true);
+    if (!release || !updateAvailable(release)) return;
+    let seen = "";
+    try {
+      seen = JSON.parse(fs.readFileSync(NOTIFIED_KEY(), "utf8"))?.version ?? "";
+    } catch {
+      /* never notified */
+    }
+    if (seen === release.version) return;
+    fs.mkdirSync(UPDATE_DIR(), { recursive: true });
+    fs.writeFileSync(NOTIFIED_KEY(), JSON.stringify({ version: release.version, at: Date.now() }));
+    onNew(release);
+  };
+  setTimeout(() => void tick().catch(() => {}), 60_000).unref?.();
+  setInterval(() => void tick().catch(() => {}), 6 * 3600_000).unref?.();
 }
 
 /** Called at boot: if the running version is the staged target, the update landed. */

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { api, timeAgo, type AppNotification } from "../api";
 import { Icon, type IconName } from "../icons";
@@ -21,6 +22,7 @@ export default function NotificationBell({ compact = false }: { compact?: boolea
   const [unread, setUnread] = useState(0);
   const navigate = useNavigate();
   const ref = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -40,7 +42,9 @@ export default function NotificationBell({ compact = false }: { compact?: boolea
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (ref.current?.contains(t) || panelRef.current?.contains(t)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     document.addEventListener("mousedown", onDown);
@@ -76,8 +80,12 @@ export default function NotificationBell({ compact = false }: { compact?: boolea
           </span>
         )}
       </button>
-      {open && (
+      {/* Portalled to <body>: the sidebar and mobile header use backdrop-filter, which turns
+          them into the containing block for fixed children, so an in-place panel was
+          positioned against the sidebar and clipped by its overflow - invisible. */}
+      {open && createPortal(
         <div
+          ref={panelRef}
           role="dialog"
           aria-label="Notifications"
           className="anim-pop fixed left-3 right-3 top-14 z-[60] max-h-[70vh] overflow-hidden rounded-2xl border border-white/10 bg-[#0e121c]/95 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl sm:left-auto sm:w-96 lg:left-[17rem] lg:right-auto lg:top-4"
@@ -125,7 +133,8 @@ export default function NotificationBell({ compact = false }: { compact?: boolea
               ))
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

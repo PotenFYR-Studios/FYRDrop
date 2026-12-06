@@ -3,7 +3,7 @@ import { api, humanSize, type Item } from "../api";
 import { Badge, Card, Empty, ItemMeta, Spinner, StatCard, useSync, useToast } from "../ui";
 import { Icon, mimeIcon, type IconName } from "../icons";
 import { Link } from "react-router-dom";
-import { useAuth } from "../App";
+import { useAuth, useCan } from "../App";
 
 /** Pick a glyph for any item: notes, links and images by type, files by mime. */
 function typeIcon(item: Item): IconName {
@@ -43,6 +43,7 @@ function itemHref(it: Item): string {
 export default function Dashboard() {
   const { push } = useToast();
   const { user } = useAuth();
+  const can = useCan();
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<Item[]>([]);
   const [pinned, setPinned] = useState<Item[]>([]);
@@ -123,8 +124,8 @@ export default function Dashboard() {
             <StatCard label="Items" value={items.length} sub="across all types" icon="folder" tone="indigo" />
             <StatCard label="Storage used" value={humanSize(storage)} sub="sum of all items" icon="drive" tone="cyan" />
             <StatCard label="Downloads" value={downloads} sub="total download count" icon="download" tone="emerald" />
-            <Link to={user?.role === "owner" ? "/admin/devices" : "/profile"} className="block" title="Open devices">
-              <StatCard label="Devices" value={devices} sub={user?.role === "owner" ? "active sessions, view all" : "signed in to your account"} icon="smartphone" tone="violet" />
+            <Link to={can("devices.manage") ? "/admin/devices" : "/profile"} className="block" title="Open devices">
+              <StatCard label="Devices" value={devices} sub={can("devices.manage") ? "active sessions, view all" : "signed in to your account"} icon="smartphone" tone="violet" />
             </Link>
           </div>
 
@@ -179,7 +180,7 @@ export default function Dashboard() {
                 Recent activity
               </h2>
               <div className="flex items-center gap-3">
-                {user?.role === "owner" && (
+                {can("logs.view") && (
                   <Link to="/admin/logs" className="inline-flex items-center gap-1 text-xs text-slate-500 transition hover:text-slate-300">
                     <Icon name="history" size={12} /> Activity
                   </Link>

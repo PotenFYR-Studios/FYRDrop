@@ -24,6 +24,7 @@ import { accountRoutes, sweepAccount } from "./routes/account";
 import { mailRoutes } from "./routes/mail";
 import { notificationRoutes } from "./routes/notifications";
 import { keyRoutes, webhookRoutes } from "./routes/developer";
+import { roleRoutes } from "./routes/roles";
 import { sweepNotifications } from "./lib/notify";
 import { sweepQuotaAlerts } from "./lib/alerts";
 import { sweepShareEvents } from "./lib/share-stats";
@@ -33,7 +34,9 @@ import { startDiscovery, stopDiscovery } from "./lib/discovery";
 import { securityHeaders, csrfOriginCheck, ipWhitelist } from "./lib/security";
 import { startMaintenance, registerSweep, repairLegacyChunkedFiles } from "./lib/maintenance";
 import { backfillAuditV2 } from "./lib/audit";
-import { finalizeOnBoot, currentVersion } from "./lib/update";
+import { finalizeOnBoot, currentVersion, writeRuntimeInfo, clearRuntimeInfo, startUpdateWatcher, LOCK_FILE } from "./lib/update";
+import { notifyOwners } from "./lib/notify";
+import { localRoutes, ensureLocalToken } from "./routes/local";
 import type { AppEnv } from "./lib/net";
 
 // Freeze the configuration this process runs with before anything can change the file.
@@ -58,7 +61,7 @@ app.use("*", securityHeaders({ hsts: tlsActive && effectiveHsts() }));
 app.use("/api/*", csrfOriginCheck());
 app.use("/api/*", ipWhitelist());
 
-app.get("/health", (c) => c.json({ ok: true }));
+app.get("/health", (c) => c.json({ ok: true, version: currentVersion() }));
 
 app.route("/api/auth", authRoutes);
 app.route("/api/items", itemRoutes);
@@ -80,6 +83,8 @@ app.route("/api/mail", mailRoutes);
 app.route("/api/notifications", notificationRoutes);
 app.route("/api/keys", keyRoutes);
 app.route("/api/webhooks", webhookRoutes);
+app.route("/api/admin-roles", roleRoutes);
+app.route("/api/local", localRoutes);
 
 app.onError((err, c) => {
   // Never leak stack traces / internals to clients (OWASP A05).
@@ -155,8 +160,19 @@ void repairLegacyChunkedFiles();
 const scheme = tlsActive ? "https" : "http";
 const { detectHosting } = await import("./lib/hosting");
 const hosting = detectHosting(port, tlsActive);
+writeRuntimeInfo({ port, scheme, host: effectiveHost() ?? "0.0.0.0", urls: hosting.urls });
+ensureLocalToken();
+// A server that is running means no update is being applied any more.
+try {
+  fs.rmSync(LOCK_FILE(), { force: true });
+} catch {
+  /* none */
+}
+startUpdateWatcher((r) =>
+  notifyOwners({ title: `FYRDrop ${r.version} is available`, body: `You run ${currentVersion()}. Install it under Admin > Updates or from the tray icon.`, link: "/admin/update" }),
+);
 printBanner({ port, scheme, urls: hosting.urls, tlsNote: tls.source === "self-signed" ? "self-signed certificate" : tls.source === "custom" ? "your certificate" : undefined });
-if (boot.created) console.log(`  First boot: open the address above and sign in with the admin account shown in the box.`);
+if (boot.created) console.log(`  First boot: open http://localhost:${port} on this machine to choose the superadmin password.`);
 if (tls.problem) console.log(`  warning: ${tls.problem}`);
 if (!tlsActive && !hosting.behindProxy) console.log(`  note: serving plain HTTP. Fine on a trusted network; for HTTPS open Admin > Settings > HTTPS (or Help > HTTP and HTTPS).`);
 for (const n of hosting.notes) console.log(`  note: ${n}`);
@@ -183,6 +199,7 @@ if (tlsActive && redirectPort && redirectPort !== port) {
 }
 
 const shutdown = () => {
+  clearRuntimeInfo();
   stopDiscovery();
   redirectServer?.stop();
   server.stop();

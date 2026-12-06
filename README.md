@@ -44,7 +44,8 @@ Files · Notepad · Links · Gallery · Certificates · P2P Transfer · Covert T
 ### Security
 
 - **Account sign-in, optional instance PIN.** Every person signs in to an account (argon2id passwords, optional TOTP or passkey). The owner can also turn on an **instance PIN** under Admin → Settings: a shared code a new device must enter before it even sees the sign-in page - useful when the instance is reachable from the internet. It is **off by default**. The session is **rotated** at account sign-in, so a pre-login token can't be reused (no session fixation), and a device that has not signed in yet only holds a 24-hour session.
-- **Owner account with a one-time password.** First boot creates the `admin` account and prints its one-time password in the startup banner. It must be replaced at first sign-in; nothing else on the admin surface works until then.
+- **One superadmin, no generated credentials.** First boot creates the superadmin `admin` without a password; the first visit asks you to choose it (no PIN asked). From the host machine that is all; from another device the one-time setup code from the console or the tray menu is needed too, so nobody else can claim a fresh instance. Optionally the superadmin can be limited to the host machine (Admin → Settings → *Superadmin access*, off by default).
+- **Admin groups with permissions.** Delegate administration without sharing the superadmin: default groups *Administrators*, *User managers*, *Moderators* and *Auditors*, plus your own, each a set of permissions (`users.manage`, `logs.view`, `updates.manage`, ...). Enforced on the server; an admin can never change another admin or the superadmin.
 - **Progressive lockout per username** after 5 wrong passwords, independent of IP, and login errors never reveal whether a username exists. Share-link PINs are locked out the same way.
 - **AES-256-GCM at rest** - uploads, notes, links and certificate private keys are encrypted with a per-instance master key (`data/keys/master.key`). Nothing readable on disk without it.
 - **HTTP by default, HTTPS when you want it** - a new instance serves plain HTTP so it works immediately on a trusted network or behind a proxy. **Admin → Settings → HTTP & HTTPS** turns on HTTPS with a self-signed certificate (valid for the machine's names and addresses) or with your own certificate, which is validated before it is saved. A broken certificate never locks you out: the server falls back to HTTP and says why. See [HTTP and HTTPS](#-http-and-https).
@@ -65,6 +66,39 @@ Files · Notepad · Links · Gallery · Certificates · P2P Transfer · Covert T
 
 ---
 
+## 🖥 Quick start (Windows tray app / Linux script)
+
+Download `fyrdrop-<tag>-windows-portable.zip` from the releases, unzip it anywhere and double-click **`FYRDrop.exe`**. It runs the server in the background from that folder (nothing is unpacked elsewhere or installed system-wide) and adds a tray icon with:
+
+- **Open FYRDrop**, copy the network address
+- the **setup code** (first run), the **instance PIN** (click to copy) and who the superadmin is
+- **Start / Restart / Stop** the server - it is also restarted automatically if it stops
+- **Updates**: check, install (download + verify + build), restart to apply
+- data folder, server / update logs, **Start with Windows**, open-browser-on-start, *Repair* (reinstall + rebuild)
+
+From a git checkout: `bun run launcher:windows` builds `FYRDrop.exe` into the folder (it needs the .NET Framework that ships with Windows). It uses `runtimeun.exe`, Bun on `PATH`, or offers to download a portable Bun into `runtime\`.
+
+On **Linux / macOS** use `./fyrdrop.sh`:
+
+```bash
+./fyrdrop.sh start        # background, supervised; prints address, setup code and PIN
+./fyrdrop.sh info | status | logs -f | open | restart | stop
+./fyrdrop.sh update install   # download, verify, build, restart; rolls back if the new version fails
+./fyrdrop.sh autostart on     # systemd user service (or XDG autostart)
+./fyrdrop.sh tray             # tray icon with the same menu (needs `yad`; started by `start` when present)
+```
+
+### Updates
+
+Releases are found on GitHub (Admin → Settings → Updates, the tray menu, or `fyrdrop.sh update`), checked every 6 hours with a notification for whoever can install them (`UPDATE_CHECK=0` turns that off). Installing:
+
+1. downloads `fyrdrop-<tag>-source.tar.gz` and checks it against the release's `SHA256SUMS`;
+2. installs dependencies and builds it in `data/update/staging` while the old version keeps running;
+3. on restart, swaps the new files **in place** - `data/`, `runtime/`, `.env`, `logs/` and `FYRDrop.exe` are never touched, the replaced files go to `data/update/rollback-*`;
+4. waits for the new version to answer `/health`; if it does not within 2 minutes, the previous files are put back and the old version is started again.
+
+Git checkouts update by checking out the release tag; Docker updates by pulling the new image.
+
 ## 🚀 Quick start (Docker)
 
 ```bash
@@ -84,8 +118,8 @@ cd FYRDrop && docker compose up -d
 
 Open `http://localhost:3000`, then:
 
-1. **Read the startup banner** (`docker logs fyrdrop`) - it prints the owner login (`admin` + one-time password).
-2. Sign in as `admin` and set a real password.
+1. Choose the **superadmin password** on the setup page. From another device than the host, enter the setup code from the startup banner (`docker logs fyrdrop`).
+2. Optional: create admin groups or use the default ones under Admin → **Admin groups**.
 3. Other people open the same address and **create their own account** - or sign in to an existing one.
 4. Optional: turn on **HTTPS** and the **instance PIN** under Admin → Settings.
 
@@ -199,11 +233,12 @@ tar -xzf fyrdrop-client-v1.0.0.tar.gz -C dist/public   # client bundle → ./dis
 PORT=3000 ./fyrdrop-linux-x64          # http://localhost:3000 (TLS_ENABLED=auto for HTTPS)
 ```
 
-### Accounts: owner vs normal user
+### Accounts: superadmin, admins and users
 
-- The **owner account** is `admin`, created at first boot with a one-time password printed in the banner. It must be changed at first sign-in.
-- Everyone else **registers an account** on a paired device (username + password). An owner can disable registration in Admin → Settings.
-- Admin pages (analytics, connections, storage, users, security, cluster, settings) are hidden from normal users *and* enforced server-side (`requireOwner`).
+- The **superadmin** is `admin`, created at first boot **without a password**; the setup page asks for one. There is exactly one. It can be limited to the host machine (off by default).
+- **Admins** are normal accounts in one or more **admin groups**. Each group grants permissions; the admin pages a person sees follow from them, and every route checks them on the server (`requirePerm`). Admin groups themselves are managed by the superadmin only.
+- Everyone else **registers an account** on a paired device (username + password). Registration opens once the superadmin is set up and can be turned off in Admin → Settings.
+- The **instance PIN** (optional) is shown to the superadmin on the Profile page and in the tray menu, ready to copy and share.
 - Admin → Users gives per-account **usage stats (items, bytes, downloads, devices, last IP)** plus edit, block/unblock, sign-out-everywhere, **reset password** (returns a one-time temporary password), and delete - optionally purging that account's items.
 
 ### Share audiences

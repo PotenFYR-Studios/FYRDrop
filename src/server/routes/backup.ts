@@ -3,7 +3,8 @@ import { bodyLimit } from "hono/body-limit";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { requireOwner } from "../lib/auth";
+import { requireSession } from "../lib/auth";
+import { requirePerm } from "../lib/permissions";
 import { auditRequest } from "../lib/audit";
 import { publish } from "../lib/events";
 import { currentVersion, scheduleRestart } from "../lib/update";
@@ -28,7 +29,7 @@ import {
 import type { AppEnv } from "../lib/net";
 
 export const backupRoutes = new Hono<AppEnv>();
-backupRoutes.use("*", requireOwner);
+backupRoutes.use("*", requireSession, requirePerm("backups.manage"));
 
 const MIN_PASS = 10;
 let lastError = "";

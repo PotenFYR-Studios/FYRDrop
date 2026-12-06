@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { db } from "../db";
 import { items, shareLinks } from "../db/schema";
 import { sessionFromContext, signValue, verifySignedValue, verifyToken } from "../lib/auth";
+import { can } from "../lib/permissions";
 import { onSync, onSignal, type SyncEvent } from "../lib/events";
 import { decryptedWebStream, decryptString } from "../lib/crypto";
 import { pathForRef } from "../lib/storage";
@@ -52,7 +53,7 @@ function audienceGate(link: typeof shareLinks.$inferSelect, c: Context): { block
   if (!link.allowedUsers) return { blocked: false, needsAuth: false };
   const session = sessionFromContext(c);
   if (!session?.user) return { blocked: true, needsAuth: true };
-  if (session.user.role === "owner") return { blocked: false, needsAuth: false };
+  if (can(c, "content.moderate")) return { blocked: false, needsAuth: false };
   return { blocked: !link.allowedUsers.split(",").includes(session.user.id), needsAuth: false };
 }
 
@@ -211,13 +212,13 @@ eventRoutes.get("/", (c) => {
       stream.writeSSE({ event, data }).catch(() => cleanup());
     };
     const me = session.user?.id ?? null;
-    const owner = session.user?.role === "owner";
+    const owner = can(c, "logs.view");
     const offSync = onSync((evt: SyncEvent) => {
       if (evt.userId && evt.userId !== me) return;
       // A device that has not signed in to an account only needs instance-level changes
       // (name, PIN, registration); item, device and account activity is not its business.
       if (!me && evt.scope !== "settings") return;
-      // The activity log is owner-only, so its change pings are too.
+      // The activity log needs logs.view, so its change pings do too.
       if (evt.scope === "audit" && !owner) return;
       send("sync", JSON.stringify(evt));
     });

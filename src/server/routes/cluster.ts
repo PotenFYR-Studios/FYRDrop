@@ -22,7 +22,8 @@ import {
   pairFingerprint,
 } from "../lib/cluster";
 import { discovered, scanNetwork, advertisedUrl } from "../lib/discovery";
-import { requireOwner } from "../lib/auth";
+import { requireSession } from "../lib/auth";
+import { requirePerm } from "../lib/permissions";
 import { getSettings } from "../lib/settings";
 import { currentPin } from "../lib/bootstrap";
 import { isHttpUrl, ITEM_TYPES } from "../lib/content";
@@ -44,7 +45,7 @@ declare module "hono" {
 }
 
 export const clusterRoutes = new Hono<AppEnv>();
-clusterRoutes.use("*", requireOwner);
+clusterRoutes.use("*", requireSession, requirePerm("cluster.manage"));
 
 const MAX_CLUSTER_BYTES = 64 * 1024 * 1024;
 

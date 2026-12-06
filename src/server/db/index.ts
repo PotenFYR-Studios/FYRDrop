@@ -364,6 +364,24 @@ ALTER TABLE settings ADD COLUMN pin_enabled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE items ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE items ADD COLUMN batch_name TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS items_batch_idx ON items (batch_id);
+ALTER TABLE settings ADD COLUMN owner_local_only INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS admin_roles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#6366f1',
+  permissions TEXT NOT NULL DEFAULT '',
+  builtin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_role_members (
+  role_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  added_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (role_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS admin_role_members_user_idx ON admin_role_members (user_id);
 `;
 
 /** Create tables when missing (idempotent, safe on every boot). */

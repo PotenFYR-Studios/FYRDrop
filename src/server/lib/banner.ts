@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { db, dirs } from "../db";
 import { clusterNodes, items, sessions, users } from "../db/schema";
-import { currentPin, initialAdminPassword } from "./bootstrap";
+import { currentPin, currentSetupCode, ownerAccount } from "./bootstrap";
 import { readConfig } from "./config";
 import { listUnits } from "./storage";
 import { getSettings } from "./settings";
@@ -14,7 +14,7 @@ export function printBanner(opts: { port: number; scheme: "http" | "https"; urls
   const conf = readConfig();
   const pinOn = getSettings()?.pinEnabled === 1;
   const pin = conf.showPinInLogs ? currentPin() : null;
-  const admin = conf.showPinInLogs ? initialAdminPassword() : null;
+  const setupCode = currentSetupCode();
   const appName = getSettings()?.appName ?? "FYRDrop";
   let units = 0;
   try {
@@ -34,9 +34,10 @@ export function printBanner(opts: { port: number; scheme: "http" | "https"; urls
   line(`  ${title} · v${currentVersion()}`);
   sep();
   line(`Instance PIN  ${!pinOn ? "off - turn it on under Admin > Settings" : pin ?? "(hidden - showPinInLogs is off)"}`);
-  if (admin) {
-    line(`Admin login   ${admin.username} / ${admin.password}`);
-    line(`              one-time password - you must change it at first sign-in`);
+  if (setupCode) {
+    line(`First run     choose the superadmin password at the address below`);
+    line(`Superadmin    ${ownerAccount()?.username ?? "admin"} (no password yet - nothing is generated)`);
+    line(`Setup code    ${setupCode}   needed only from another device`);
   }
   line(`Network       ${opts.scheme.toUpperCase()} · port ${opts.port}${opts.tlsNote ? ` · ${opts.tlsNote}` : ""}`);
   for (const u of opts.urls.slice(0, 3)) line(`              ${u}`);

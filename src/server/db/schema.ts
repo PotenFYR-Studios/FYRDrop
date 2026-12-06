@@ -17,6 +17,8 @@ export const settings = sqliteTable("settings", {
   registrationOpen: integer("registration_open").notNull().default(1),
   /** Instance storage quota in MB (0 = unlimited). Cluster peers see free space. */
   storageQuotaMb: integer("storage_quota_mb").notNull().default(0),
+  /** 1 = the superadmin may only sign in from the host machine (loopback). Off by default. */
+  ownerLocalOnly: integer("owner_local_only").notNull().default(0),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -166,7 +168,7 @@ export const users = sqliteTable("users", {
   /** Optional avatar - small data URL (<= 200 KB). */
   avatar: text("avatar"),
   color: text("color").notNull().default("#6366f1"),
-  /** "owner" (hosting machine) | "user" - first profile created on this instance owns it. */
+  /** "owner" = the single superadmin | "user". Admin rights for others come from admin groups. */
   role: text("role").notNull().default("user"),
   isBlocked: integer("is_blocked").notNull().default(0),
   /** Contact address for password reset and notifications. */
@@ -421,4 +423,31 @@ export const replicas = sqliteTable(
     verifiedAt: integer("verified_at"),
   },
   (t) => ({ pk: primaryKey({ columns: [t.itemId, t.nodeId] }) }),
+);
+
+/**
+ * Admin groups: named permission sets (Administrators, User managers, ...).
+ * The superadmin (role "owner") has every permission without a group.
+ */
+export const adminRoles = sqliteTable("admin_roles", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  color: text("color").notNull().default("#6366f1"),
+  /** Comma separated permission keys (see lib/permissions.ts). */
+  permissions: text("permissions").notNull().default(""),
+  /** 1 = seeded default group: can be edited but not deleted. */
+  builtin: integer("builtin").notNull().default(0),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const adminRoleMembers = sqliteTable(
+  "admin_role_members",
+  {
+    roleId: text("role_id").notNull(),
+    userId: text("user_id").notNull(),
+    addedBy: text("added_by").notNull().default(""),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.roleId, t.userId] }) }),
 );

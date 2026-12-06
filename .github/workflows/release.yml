@@ -55,18 +55,83 @@ jobs:
           cp eggs/pelican/fyrdrop-egg.json fyrdrop-pelican-egg.json
           cp eggs/feather/fyrdrop-egg.json fyrdrop-feather-egg.json
 
-      - name: Release
-        uses: softprops/action-gh-release@v2
+      # Source archive the in-app updater prefers: the tree at this tag plus the
+      # built web app, under one top-level folder (the updater strips it).
+      - name: Package source for the updater
+        run: |
+          git archive --format=tar --prefix=fyrdrop/ HEAD > fyrdrop-src.tar
+          mkdir -p stage/fyrdrop/dist && cp -r dist/public stage/fyrdrop/dist/public
+          tar -rf fyrdrop-src.tar -C stage fyrdrop/dist/public
+          gzip -9 -c fyrdrop-src.tar > fyrdrop-${GITHUB_REF_NAME}-source.tar.gz
+
+      - uses: actions/upload-artifact@v4
         with:
-          generate_release_notes: true
-          files: |
+          name: unix
+          path: |
             dist/bin/*.tar.gz
             dist/bin/*.zip
             fyrdrop-client-*.tar.gz
             fyrdrop-client-*.zip
+            fyrdrop-*-source.tar.gz
             fyrdrop-pterodactyl-egg.json
             fyrdrop-pelican-egg.json
             fyrdrop-feather-egg.json
+
+  # Portable Windows folder: FYRDrop.exe (tray launcher), the Bun runtime,
+  # dependencies and the built web app. Unzip anywhere and double-click.
+  windows-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web app and tray launcher
+        run: |
+          bun run build
+          bun run launcher:windows
+      - name: Assemble the portable folder
+        shell: pwsh
+        run: |
+          $out = "portable/FYRDrop"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          git archive --format=zip -o src.zip HEAD
+          Expand-Archive src.zip -DestinationPath $out
+          Copy-Item -Recurse dist/public "$out/dist/public"
+          Copy-Item -Recurse node_modules "$out/node_modules"
+          Copy-Item FYRDrop.exe "$out/FYRDrop.exe"
+          New-Item -ItemType Directory -Force "$out/runtime" | Out-Null
+          Invoke-WebRequest "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64-baseline.zip" -OutFile bun.zip
+          Expand-Archive bun.zip -DestinationPath bunx
+          Copy-Item (Get-ChildItem bunx -Recurse -Filter bun.exe | Select-Object -First 1).FullName "$out/runtime/bun.exe"
+          Compress-Archive -Path $out -DestinationPath "fyrdrop-$env:GITHUB_REF_NAME-windows-portable.zip" -CompressionLevel Optimal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: fyrdrop-*-windows-portable.zip
+
+  publish:
+    needs: [binaries, windows-portable]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Flatten and checksum
+        run: |
+          mkdir -p release
+          find out -type f -exec mv {} release/ \;
+          cd release
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release/*
 
   docker-release:
     runs-on: ubuntu-latest

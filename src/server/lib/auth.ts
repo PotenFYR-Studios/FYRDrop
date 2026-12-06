@@ -7,7 +7,7 @@ import { and, eq, lt, ne } from "drizzle-orm";
 import { db } from "../db";
 import { auditLog, sessions, revokedTokens, users } from "../db/schema";
 import { effectiveTtlDays } from "./config";
-import { clientIp, requestProto } from "./net";
+import { clientIp, clientIpInfo, requestProto } from "./net";
 import { verifyApiKey, keyScopes } from "./apikeys";
 import { getSettings } from "./settings";
 
@@ -232,6 +232,40 @@ function auditBlocked(c: Context, name: string) {
   db.insert(auditLog).values({ ts: now, ip, event: "user.blocked-request", ok: 0, detail: `Blocked account "${name.slice(0, 80)}" kept a valid session`, category: "security", severity: "warn", actorName: name.slice(0, 80), target: name.slice(0, 160) }).run();
 }
 
+/* ----------------------------- Host-only superadmin ---------------------------- */
+
+const STRICT_LOOPBACK = /^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1)$/;
+
+/** Strict loopback test (an empty or unknown address is NOT local). */
+export function isStrictLoopback(ip: string | undefined | null) {
+  return !!ip && STRICT_LOOPBACK.test(ip.trim());
+}
+
+/**
+ * The superadmin may be limited to the host machine (Admin > Settings). Off by
+ * default, so the superadmin can work over the network like everyone else.
+ * Uses the proxy-aware client address: behind a trusted reverse proxy the
+ * forwarded address counts, otherwise the socket address.
+ */
+export function ownerBlockedHere(c: Context): boolean {
+  return getSettings()?.ownerLocalOnly === 1 && !requestIsLocal(c);
+}
+
+/**
+ * Whether the request really comes from the host machine. A reverse proxy or
+ * tunnel on the same machine (Tailscale serve, cloudflared, nginx) connects
+ * from 127.0.0.1 for everyone, so a loopback socket that carries forwarding
+ * headers is not trusted as local unless trust-proxy resolved the real client.
+ */
+export function requestIsLocal(c: Context): boolean {
+  if (!isStrictLoopback(clientIp(c))) return false;
+  const info = clientIpInfo(c);
+  if (info.source === "proxy") return true; // trusted proxy said the client itself is local
+  return !["x-forwarded-for", "x-real-ip", "cf-connecting-ip", "forwarded", "x-forwarded-host", "tailscale-user-login"].some((h) => c.req.header(h));
+}
+
+export const OWNER_LOCAL_ERROR = "The superadmin account can only be used on the host machine (http://localhost). Ask the host to change this under Admin > Settings.";
+
 /** Shared gate; returns an error Response or null when the session is acceptable. */
 function gate(c: Context, level: "device" | "user" | "owner"): Response | null {
   const session = sessionFromContext(c);
@@ -256,7 +290,8 @@ function gate(c: Context, level: "device" | "user" | "owner"): Response | null {
     if (session.user.mustChangePassword || !session.user.passwordHash) {
       return c.json({ error: "Choose a new password to continue.", mustChangePassword: true }, 403);
     }
-    if (level === "owner" && session.user.role !== "owner") return c.json({ error: "Owner access required." }, 403);
+    if (session.user.role === "owner" && ownerBlockedHere(c)) return c.json({ error: OWNER_LOCAL_ERROR, ownerLocalOnly: true }, 403);
+    if (level === "owner" && session.user.role !== "owner") return c.json({ error: "Superadmin access required." }, 403);
   }
   c.set("session", session);
   return null;
@@ -268,7 +303,7 @@ export const requireDevice: MiddlewareHandler = async (c, next) => gate(c, "devi
 /** A signed-in account (PIN + account login), password up to date. */
 export const requireSession: MiddlewareHandler = async (c, next) => gate(c, "user") ?? next();
 
-/** Admin surfaces are owner-only - everyone else is a normal user. */
+/** Superadmin only. Delegated admin areas use requirePerm() from lib/permissions instead. */
 export const requireOwner: MiddlewareHandler = async (c, next) => gate(c, "owner") ?? next();
 
 export function isOwner(session: SessionCtx | undefined) {

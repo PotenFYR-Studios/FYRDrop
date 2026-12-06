@@ -205,6 +205,44 @@ export interface Status {
   /** True when a device must enter the instance PIN before the sign-in screen. */
   pinRequired: boolean;
   version: string;
+  /** First run: the superadmin has no password yet. */
+  needsOwnerSetup?: boolean;
+  /** During setup: this browser runs on the host machine (no setup code needed). */
+  setupLocal?: boolean;
+  ownerUsername?: string;
+}
+
+export type Permission =
+  | "users.view"
+  | "users.manage"
+  | "devices.manage"
+  | "content.moderate"
+  | "groups.manage"
+  | "logs.view"
+  | "storage.manage"
+  | "settings.manage"
+  | "backups.manage"
+  | "cluster.manage"
+  | "updates.manage";
+
+export interface AdminRole {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  permissions: Permission[];
+  builtin: boolean;
+  memberCount: number;
+  createdAt: number;
+}
+
+export interface RoleMember {
+  id: string;
+  username: string | null;
+  name: string;
+  avatar: string | null;
+  color: string;
+  addedAt: number;
 }
 
 export interface Me {
@@ -212,6 +250,8 @@ export interface Me {
   deviceName: string;
   user: UserProfile | null;
   mustChangePassword: boolean;
+  permissions?: Permission[];
+  superadmin?: boolean;
 }
 
 
@@ -423,6 +463,8 @@ const patch = (body: unknown): RequestInit => ({ method: "PATCH", body: JSON.str
 
 export const api = {
   status: () => req<Status>("/api/auth/status"),
+  setupOwner: (p: { password: string; setupCode?: string; name?: string; deviceName?: string }) =>
+    req<{ ok: boolean; user: UserProfile }>("/api/auth/setup", post(p)),
 
   // stage 1: instance PIN
   detectDevice: () => req<{ deviceName: string; hostName: string; ip: string; ipSource: string }>("/api/auth/device"),
@@ -481,14 +523,46 @@ export const api = {
   changePassword: (currentPassword: string, newPassword: string) =>
     req<{ ok: boolean; signedOut: number }>("/api/auth/account/password", post({ currentPassword, newPassword })),
 
-  ownerSettings: () => req<{ appName: string; ownerName: string; maxUploadMb: number; pin: string; pinEnabled: boolean; registrationOpen: boolean; ipWhitelist: string; ipWhitelistEnabled: boolean; storageQuotaMb: number }>("/api/auth/settings"),
+  ownerSettings: () =>
+    req<{
+      appName: string;
+      ownerName: string;
+      maxUploadMb: number;
+      pin: string;
+      pinEnabled: boolean;
+      registrationOpen: boolean;
+      ipWhitelist: string;
+      ipWhitelistEnabled: boolean;
+      storageQuotaMb: number;
+      ownerLocalOnly: boolean;
+      superadmin: boolean;
+      yourIpIsLocal: boolean;
+    }>("/api/auth/settings"),
+  adminRoles: () => req<{ roles: AdminRole[]; permissions: { key: Permission; label: string; group: string }[] }>("/api/admin-roles"),
+  createAdminRole: (p: { name: string; description?: string; color?: string; permissions: Permission[] }) => req<{ ok: boolean; id: string }>("/api/admin-roles", post(p)),
+  updateAdminRole: (id: string, p: { name?: string; description?: string; color?: string; permissions?: Permission[] }) => req(`/api/admin-roles/${encodeURIComponent(id)}`, patch(p)),
+  deleteAdminRole: (id: string) => req(`/api/admin-roles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  adminRoleMembers: (id: string) => req<{ members: RoleMember[] }>(`/api/admin-roles/${encodeURIComponent(id)}/members`),
+  addAdminRoleMember: (id: string, userId: string) => req(`/api/admin-roles/${encodeURIComponent(id)}/members`, post({ userId })),
+  removeAdminRoleMember: (id: string, userId: string) => req(`/api/admin-roles/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   saveSettings: (p: Record<string, unknown>) => req("/api/auth/settings", post(p)),
 
   // profile
   updateProfile: (p: { name?: string; avatar?: string | null; color?: string }) => req<{ user: UserProfile }>("/api/users/me", patch(p)),
   directory: () => req<{ users: DirectoryUser[] }>("/api/users/directory"),
   allUsers: () =>
-    req<{ users: (UserProfile & { itemCount: number; storageBytes: number; downloads: number; devices: number; lastIp: string })[] }>("/api/users/all"),
+    req<{
+      users: (UserProfile & {
+        itemCount: number;
+        storageBytes: number;
+        downloads: number;
+        devices: number;
+        lastIp: string;
+        adminGroups?: { id: string; name: string; color: string }[];
+        isAdmin?: boolean;
+        canManage?: boolean;
+      })[];
+    }>("/api/users/all"),
   editUser: (id: string, p: { name?: string; color?: string }) => req(`/api/users/${id}`, patch(p)),
   signOutUser: (id: string) => req<{ count: number }>(`/api/users/${id}/signout`, post()),
   resetPassword: (id: string) => req<{ temporaryPassword: string }>(`/api/users/${id}/reset-password`, post()),

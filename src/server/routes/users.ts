@@ -3,7 +3,8 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
 import { sessions, users, items, userPins, shareLinks, webhooks, webhookDeliveries, apiKeys, webauthnCredentials, passwordResets, notifications, groups, groupMembers } from "../db/schema";
 import { dropUploadsOf } from "./items";
-import { requireSession, requireOwner, revokeUserSessions, publicUser } from "../lib/auth";
+import { requireSession, revokeUserSessions, publicUser } from "../lib/auth";
+import { canManageAccount, permissionsOf, removeUserFromRoles, requirePerm, rolesOfUsers } from "../lib/permissions";
 import { publish } from "../lib/events";
 import { clientIp } from "../lib/net";
 import { hashSecret, randomPassword } from "../lib/secrets";
@@ -72,10 +73,12 @@ userRoutes.get("/directory", requireSession, (c) => {
   return c.json({ users: rows });
 });
 
-/* ------------------------------ Owner only ------------------------------ */
+/* ------------------------- Admins (users.* rights) ------------------------ */
 
 const admin = new Hono<AppEnv>();
-admin.use("*", requireOwner);
+admin.use("*", requireSession);
+// Reading the list needs users.view; every change needs users.manage.
+admin.use("*", async (c, next) => (c.req.method === "GET" ? requirePerm("users.view", "users.manage")(c, next) : requirePerm("users.manage")(c, next)));
 
 /** All accounts with usage stats (aggregated in SQL, not in JS). */
 admin.get("/all", (c) => {
@@ -101,12 +104,16 @@ admin.get("/all", (c) => {
       .map((r) => [r.userId, r]),
   );
   const rows = db.select().from(users).all().sort((a, b) => b.createdAt - a.createdAt);
+  const roles = rolesOfUsers(rows.map((r) => r.id));
   return c.json({
     users: rows.map((u) => {
       const i = itemStats.get(u.id);
       const s = sessStats.get(u.id);
       return {
         ...publicUser(u)!,
+        adminGroups: roles.get(u.id) ?? [],
+        isAdmin: u.role === "owner" || permissionsOf(u).size > 0,
+        canManage: canManageAccount(c, u),
         itemCount: i?.n ?? 0,
         storageBytes: i?.bytes ?? 0,
         quotaMb: u.quotaMb,
@@ -122,6 +129,24 @@ admin.get("/all", (c) => {
 function target(id: string) {
   return db.select().from(users).where(eq(users.id, id)).limit(1).get();
 }
+
+// Every change below acts on someone else's account: the superadmin is off limits,
+// and a delegated admin may not act on another admin.
+admin.use("/:id/*", async (c, next) => {
+  const row = target(c.req.param("id") ?? "");
+  if (row && row.id !== c.get("session").user?.id && !canManageAccount(c, row)) {
+    return c.json({ error: row.role === "owner" ? "The superadmin account can only be changed by the superadmin." : "Only the superadmin can change another admin's account." }, 403);
+  }
+  return next();
+});
+admin.use("/:id", async (c, next) => {
+  if (c.req.method === "GET") return next();
+  const row = target(c.req.param("id") ?? "");
+  if (row && row.id !== c.get("session").user?.id && !canManageAccount(c, row)) {
+    return c.json({ error: row.role === "owner" ? "The superadmin account can only be changed by the superadmin." : "Only the superadmin can change another admin's account." }, 403);
+  }
+  return next();
+});
 
 /** Owner can edit a profile (name / colour). */
 admin.patch("/:id", async (c) => {
@@ -176,7 +201,8 @@ admin.post("/:id/reset-password", async (c) => {
 admin.post("/:id/block", async (c) => {
   const row = target(c.req.param("id"));
   if (!row) return c.json({ error: "Not found." }, 404);
-  if (row.role === "owner") return c.json({ error: "The owner account cannot be blocked." }, 403);
+  if (row.role === "owner") return c.json({ error: "The superadmin account cannot be blocked." }, 403);
+  if (row.id === c.get("session").user?.id) return c.json({ error: "You cannot block your own account." }, 400);
   const body = await c.req.json<{ blocked?: boolean }>().catch(() => null);
   const blocked = body?.blocked ? 1 : 0;
   db.update(users).set({ isBlocked: blocked }).where(eq(users.id, row.id)).run();
@@ -189,7 +215,8 @@ admin.post("/:id/block", async (c) => {
 admin.delete("/:id", async (c) => {
   const row = target(c.req.param("id"));
   if (!row) return c.json({ error: "Not found." }, 404);
-  if (row.role === "owner") return c.json({ error: "The owner account cannot be deleted." }, 403);
+  if (row.role === "owner") return c.json({ error: "The superadmin account cannot be deleted." }, 403);
+  if (row.id === c.get("session").user?.id) return c.json({ error: "Delete your own account from your profile instead." }, 400);
   const purge = c.req.query("purge") === "1";
   let purged = 0;
   if (purge) {
@@ -217,9 +244,10 @@ admin.delete("/:id", async (c) => {
   db.delete(passwordResets).where(eq(passwordResets.userId, row.id)).run();
   db.delete(notifications).where(eq(notifications.userId, row.id)).run();
   db.delete(groupMembers).where(eq(groupMembers.userId, row.id)).run();
+  removeUserFromRoles(row.id);
   dropUploadsOf(row.id);
-  // Groups the account owned are handed to the instance owner so the items in them stay manageable.
-  const heir = c.get("session").user!;
+  // Groups the account owned are handed to the superadmin so the items in them stay manageable.
+  const heir = db.select().from(users).where(eq(users.role, "owner")).limit(1).get() ?? c.get("session").user!;
   for (const g of db.select().from(groups).where(eq(groups.ownerId, row.id)).all()) {
     db.update(groups)
       .set({ ownerId: heir.id, isDefault: 0, name: g.isDefault === 1 ? `${row.name}'s files`.slice(0, 60) : g.name })

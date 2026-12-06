@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { requireOwner } from "../lib/auth";
+import { requireSession } from "../lib/auth";
+import { requirePerm } from "../lib/permissions";
 import { auditRequest } from "../lib/audit";
 import { getSettings } from "../lib/settings";
 import { EMAIL_RE, getMailConfig, normalizeEmail, publicMailConfig, renderMail, sendMail, setMailConfig, validateMailConfig } from "../lib/mail";
@@ -8,7 +9,7 @@ import type { AppEnv } from "../lib/net";
 
 /** Owner-only SMTP settings. */
 export const mailRoutes = new Hono<AppEnv>();
-mailRoutes.use("*", requireOwner);
+mailRoutes.use("*", requireSession, requirePerm("settings.manage"));
 
 mailRoutes.get("/", (c) => c.json({ config: publicMailConfig() }));
 

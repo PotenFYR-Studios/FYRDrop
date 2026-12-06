@@ -25,6 +25,7 @@ import { deleteShareEvents, shareStats, shareTotals } from "../lib/share-stats";
 import { zipStream, zipFits, safeZipNames, ZIP_MAX_ENTRIES, type ZipEntry } from "../lib/zip";
 import { contentDisposition } from "../lib/content";
 import type { AppEnv } from "../lib/net";
+import { permissionsOf } from "../lib/permissions";
 
 export const itemRoutes = new Hono<AppEnv>();
 
@@ -52,13 +53,25 @@ function sessionGroups(session: SessionCtx): Set<string> {
   return set;
 }
 
-/** Read gate: owners see everything; uploaders keep their own; others need everyone/selected/group. */
+const modCache = new WeakMap<SessionCtx, boolean>();
+/** The superadmin and admins with content.moderate may act on every item. */
+function moderates(session: SessionCtx): boolean {
+  if (!session.user) return false;
+  let v = modCache.get(session);
+  if (v === undefined) {
+    v = permissionsOf(session.user).has("content.moderate");
+    modCache.set(session, v);
+  }
+  return v;
+}
+
+/** Read gate: moderators see everything; uploaders keep their own; others need everyone/selected/group. */
 function visibleTo(row: Item, session: SessionCtx) {
   const user = session.user;
   if (!user) return false;
   // Copies kept for another node are storage, not content.
   if (row.replicaOf) return false;
-  if (user.role === "owner" || row.userId === user.id) return true;
+  if (moderates(session) || row.userId === user.id) return true;
   if (row.audience === "everyone") return true;
   if (row.audience === "selected") return ids(row.audienceUsers).includes(user.id);
   if (row.audience === "group") {
@@ -71,7 +84,7 @@ function visibleTo(row: Item, session: SessionCtx) {
 function allowedBy(scope: string, list: string, groupList: string, row: Item, session: SessionCtx) {
   const user = session.user;
   if (!user) return false;
-  if (user.role === "owner" || row.userId === user.id) return true;
+  if (moderates(session) || row.userId === user.id) return true;
   // Write/delete never exceed read: you cannot change what you cannot see.
   if (!visibleTo(row, session)) return false;
   if (scope === "everyone") return true;
@@ -85,7 +98,7 @@ function allowedBy(scope: string, list: string, groupList: string, row: Item, se
 
 const canWrite = (row: Item, s: SessionCtx) => allowedBy(row.writeAccess, row.writeUsers, row.writeGroups, row, s);
 const canDelete = (row: Item, s: SessionCtx) => allowedBy(row.deleteAccess, row.deleteUsers, row.deleteGroups, row, s);
-const canManage = (row: Item, s: SessionCtx) => s.user?.role === "owner" || (!!row.userId && row.userId === s.user?.id);
+const canManage = (row: Item, s: SessionCtx) => moderates(s) || (!!row.userId && row.userId === s.user?.id);
 
 const SCOPES = new Set(["everyone", "selected", "group", "private"]);
 const normScope = (v: unknown, fallback: Scope): Scope => (typeof v === "string" && SCOPES.has(v) ? (v as Scope) : fallback);
@@ -1392,7 +1405,7 @@ itemRoutes.get("/trash/list", (c) => {
     .where(and(sql`${items.deletedAt} is not null`, or(isNull(items.expiresAt), gt(items.expiresAt, now))))
     .orderBy(sql`${items.deletedAt} desc`)
     .all();
-  const mine = rows.filter((r) => r.userId === session.user?.id || session.user?.role === "owner");
+  const mine = rows.filter((r) => r.userId === session.user?.id || moderates(session));
   const pins = pinnedSet(session.user?.id);
   return c.json({ items: mine.map((r) => serialize(r, session, { withContent: r.type === "text" || r.type === "url", pins })) });
 });

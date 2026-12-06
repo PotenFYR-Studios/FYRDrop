@@ -5,7 +5,8 @@ import path from "node:path";
 import os from "node:os";
 import { db, dirs, purgeExpired } from "../db";
 import { items, sessions, certs, auditLog, clusterNodes, storageUnits, users, groups } from "../db/schema";
-import { requireOwner } from "../lib/auth";
+import { requireSession } from "../lib/auth";
+import { perms, type Permission } from "../lib/permissions";
 import { availableBytes, resolveUnitPath, listUnits, invalidateUnits, parseRef, usage, dirUsage } from "../lib/storage";
 import { readConfig, writeConfig, describeConfig, envOverride, effectivePort, effectiveNetworkMode, bootConfig, FIELDS } from "../lib/config";
 import { tlsState, describeCert, customPair, selfSignedPair, validatePair, saveCustomPair, regenerateSelfSigned, localNames } from "../lib/tls";
@@ -17,11 +18,48 @@ import { clientIp, type AppEnv } from "../lib/net";
 import { audit } from "./users";
 import { dissolveGroup } from "../lib/groups";
 import { publish } from "../lib/events";
-import { currentVersion, updateMode, readPending, latestRelease, stageRelease, cancelStaging, scheduleRestart, history, lastFailure, REPO } from "../lib/update";
+import { currentVersion, updateMode, readPending, latestRelease, stageRelease, cancelStaging, scheduleRestart, history, lastFailure, updateAvailable, REPO } from "../lib/update";
 
 export const adminRoutes = new Hono<AppEnv>();
 
-adminRoutes.use("*", requireOwner);
+adminRoutes.use("*", requireSession);
+
+/**
+ * Which permission each admin area needs. The superadmin holds all of them;
+ * delegated admins get them through admin groups. Unknown paths need the
+ * superadmin, so a new route is closed until it is added here.
+ */
+const AREA: [prefix: string, perm: Permission | Permission[]][] = [
+  ["/stats", []],
+  ["/storage", "storage.manage"],
+  ["/cleanup", "storage.manage"],
+  ["/browse", "storage.manage"],
+  ["/units", "storage.manage"],
+  ["/security", "logs.view"],
+  ["/logs", "logs.view"],
+  ["/config", "settings.manage"],
+  ["/tls", "settings.manage"],
+  ["/restart", "updates.manage"],
+  ["/update", "updates.manage"],
+  ["/connections", "devices.manage"],
+  ["/devices", "devices.manage"],
+  ["/groups", "groups.manage"],
+];
+
+adminRoutes.use("*", async (c, next) => {
+  const rel = c.req.path.replace(/^\/api\/admin/, "") || "/";
+  const p = perms(c);
+  const area = AREA.find(([prefix]) => rel === prefix || rel.startsWith(prefix + "/"));
+  let ok: boolean;
+  if (!area) ok = c.get("session").user?.role === "owner" && !c.get("session").apiKey;
+  else {
+    const need = Array.isArray(area[1]) ? area[1] : [area[1]];
+    // An empty list means "any admin permission" (the admin overview).
+    ok = need.length === 0 ? p.size > 0 : need.some((n) => p.has(n));
+  }
+  if (!ok) return c.json({ error: "You don't have permission to do that." }, 403);
+  return next();
+});
 
 /**
  * Orphans = files on disk that no item references.
@@ -762,7 +800,7 @@ adminRoutes.post("/update/check", async (c) => {
     mode: updateMode(),
     latest: release,
     error: error ?? null,
-    updateAvailable: !!release && release.version !== current,
+    updateAvailable: updateAvailable(release),
   });
 });
 

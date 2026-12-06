@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "start": "bun src/server/index.ts",
     "compile": "bun run build && bun build --compile src/server/index.ts --outfile dist/bin/fyrdrop",
+    "launcher:windows": "bun scripts/build-launcher.ts",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
