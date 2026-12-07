@@ -8,6 +8,7 @@ import { getSettings } from "../lib/settings";
 import { auditRequest } from "../lib/audit";
 import { cancelStaging, currentVersion, lastFailure, latestRelease, readPending, scheduleRestart, stagingJob, startStaging, updateAvailable, updateMode, RUNTIME_FILE } from "../lib/update";
 import type { AppEnv } from "../lib/net";
+import { autostartState, setAutostart } from "../lib/autostart";
 
 /**
  * Control channel for the tray app (FYRDrop.exe) and fyrdrop.sh on the host.
@@ -105,6 +106,16 @@ localRoutes.post("/update/apply", (c) => {
 localRoutes.post("/update/cancel", (c) => {
   cancelStaging();
   return c.json({ ok: true });
+});
+
+localRoutes.get("/autostart", (c) => c.json(autostartState()));
+
+localRoutes.post("/autostart", async (c) => {
+  const body = await c.req.json<{ enabled?: unknown }>().catch(() => null);
+  if (typeof body?.enabled !== "boolean") return c.json({ error: "enabled must be true or false." }, 400);
+  const r = setAutostart(body.enabled);
+  auditRequest(c, "config.updated", r.ok, `Start on startup ${body.enabled ? "turned on" : "turned off"} from the host`, { severity: "warn", target: "autostart" });
+  return c.json(r.ok ? { ok: true, ...r.state } : { error: r.error, ...r.state }, r.ok ? 200 : 500);
 });
 
 localRoutes.post("/restart", (c) => {

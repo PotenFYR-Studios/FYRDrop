@@ -7,7 +7,7 @@ dist/
 # runtime data (SQLite DB, uploads, keys, certs, TLS)
 data/
 
-# launcher (built by `bun run launcher:windows`), its settings, portable runtime and logs
+# launcher (built by `bun run launcher:windows`), its settings, portable runtime, logs and portable app folder
 /FYRDrop.exe
 /launcher.ini
 /runtime/
@@ -30,3 +30,5 @@ Thumbs.db
 
 # local screenshots
 shot-*.png
+/.fyrdrop.bin/
+/.fyrdrop.download/

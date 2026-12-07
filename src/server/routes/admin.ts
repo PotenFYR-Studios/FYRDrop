@@ -17,6 +17,7 @@ import { getSettings } from "../lib/settings";
 import { clientIp, type AppEnv } from "../lib/net";
 import { audit } from "./users";
 import { dissolveGroup } from "../lib/groups";
+import { autostartState, setAutostart } from "../lib/autostart";
 import { publish } from "../lib/events";
 import { currentVersion, updateMode, readPending, latestRelease, stageRelease, cancelStaging, scheduleRestart, history, lastFailure, updateAvailable, REPO } from "../lib/update";
 
@@ -615,6 +616,20 @@ adminRoutes.post("/restart", (c) => {
   scheduleRestart();
   setTimeout(() => process.exit(0), 600);
   return c.json({ ok: true, restarting: true });
+});
+
+/* ------------------------------- Autostart -------------------------------- */
+// Not in AREA on purpose: changing what runs at boot on the host is superadmin-only.
+
+adminRoutes.get("/autostart", (c) => c.json(autostartState()));
+
+adminRoutes.post("/autostart", async (c) => {
+  const body = await c.req.json<{ enabled?: unknown }>().catch(() => null);
+  if (typeof body?.enabled !== "boolean") return c.json({ error: "enabled must be true or false." }, 400);
+  const r = setAutostart(body.enabled);
+  audit(c, "config.updated", r.ok, `Start on startup ${body.enabled ? "turned on" : "turned off"}${r.ok ? "" : ` (failed: ${r.error})`}`, { severity: "warn", target: "autostart" });
+  if (!r.ok) return c.json({ error: r.error, ...r.state }, 500);
+  return c.json({ ok: true, ...r.state });
 });
 
 adminRoutes.get("/connections", (c) => {

@@ -6,21 +6,72 @@
 #   ./fyrdrop.sh info         address, setup code, instance PIN, update state
 #   ./fyrdrop.sh update [check|install|apply|cancel]
 #   ./fyrdrop.sh tray         tray icon with a menu (needs `yad`; started by `start` when present)
-#   ./fyrdrop.sh autostart [on|off]   start at login (systemd user unit, or XDG autostart)
+#   ./fyrdrop.sh autostart [on|off|status]   start at login (systemd user unit, or XDG autostart)
 #   ./fyrdrop.sh run          run in the foreground (for systemd, Docker, debugging)
 #
-# Everything runs from this folder: the runtime goes to ./runtime, logs to
-# ./logs, data to ./data (or DATA_DIR). Nothing is installed system-wide, so the
-# built-in updater can replace the app files in place.
+# Portable layout: put fyrdrop.sh in any folder and run it. The app (code,
+# runtime, dependencies, logs) lives in ./.fyrdrop.bin and your data in ./data:
+#
+#   FYRDrop/
+#     fyrdrop.sh      <- this file
+#     .fyrdrop.bin/   <- app files; downloaded on first start, replaced by updates
+#     data/           <- database, uploads, keys (never touched by updates)
+#
+# Deleting .fyrdrop.bin and starting again reinstalls the app and keeps the data.
+# Inside a source checkout (package.json next to this file) it runs in place,
+# with data in ./data, as before. Nothing is installed system-wide.
 set -uo pipefail
 
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="${FYRDROP_REPO:-PotenFYR-Studios/FYRDrop}"
+
+# Download the newest release into .fyrdrop.bin (the source archive the in-app updater also uses).
+bootstrap_bin() {
+  local bin="$1" tmp api url
+  command -v curl >/dev/null 2>&1 || { echo "fyrdrop: curl is needed to download FYRDrop" >&2; exit 1; }
+  command -v tar >/dev/null 2>&1 || { echo "fyrdrop: tar is needed to unpack FYRDrop" >&2; exit 1; }
+  if [ -t 0 ]; then
+    printf 'FYRDrop is not installed here yet. Download the newest release into %s? [Y/n] ' "$bin"
+    read -r answer
+    case "$answer" in n | N | no) exit 1 ;; esac
+  fi
+  api="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest")" || { echo "fyrdrop: could not reach GitHub" >&2; exit 1; }
+  url="$(printf '%s' "$api" | grep -o '"browser_download_url": *"[^"]*-source\.tar\.gz"' | head -n1 | sed 's/.*"\(http[^"]*\)"$/\1/')"
+  [ -n "$url" ] || url="$(printf '%s' "$api" | grep -o '"tarball_url": *"[^"]*"' | head -n1 | sed 's/.*"\(http[^"]*\)"$/\1/')"
+  [ -n "$url" ] || { echo "fyrdrop: no release found for $REPO" >&2; exit 1; }
+  tmp="$(mktemp -d)"
+  echo "Downloading $url ..."
+  curl -fSL --retry 3 -o "$tmp/src.tar.gz" "$url" || { rm -rf "$tmp"; echo "fyrdrop: download failed" >&2; exit 1; }
+  mkdir -p "$bin"
+  tar -xzf "$tmp/src.tar.gz" -C "$bin" --strip-components=1 || { rm -rf "$tmp"; echo "fyrdrop: unpacking failed" >&2; exit 1; }
+  rm -rf "$tmp"
+  chmod +x "$bin/fyrdrop.sh" 2>/dev/null || true
+}
+
+if [ ! -f "$SELF_DIR/package.json" ] || [ ! -f "$SELF_DIR/src/server/index.ts" ]; then
+  # Portable launcher: hand over to the copy inside .fyrdrop.bin, which updates with the app.
+  BIN_DIR="$SELF_DIR/.fyrdrop.bin"
+  [ -f "$BIN_DIR/package.json" ] || bootstrap_bin "$BIN_DIR"
+  if [ ! -f "$BIN_DIR/fyrdrop.sh" ]; then
+    echo "fyrdrop: $BIN_DIR has no fyrdrop.sh (the release is too old for the portable layout). Delete that folder and try again once a newer release is out." >&2
+    exit 1
+  fi
+  FYRDROP_TOP="$SELF_DIR" exec bash "$BIN_DIR/fyrdrop.sh" "$@"
+fi
+
+APP_DIR="$SELF_DIR"
+# The folder the user sees: the parent of .fyrdrop.bin, or the checkout itself.
+TOP_DIR="${FYRDROP_TOP:-$APP_DIR}"
+LAUNCHER="$TOP_DIR/fyrdrop.sh"
+export FYRDROP_TOP="$TOP_DIR" FYRDROP_LAUNCHER="$LAUNCHER"
 cd "$APP_DIR" || exit 1
 
 if [ -f .env ] && [ -z "${DATA_DIR:-}" ]; then
   DATA_DIR="$(grep -E '^DATA_DIR=' .env | tail -n1 | cut -d= -f2- | tr -d '"'"'"'')"
 fi
-DATA_DIR="${DATA_DIR:-data}"
+if [ -z "${DATA_DIR:-}" ]; then
+  if [ "$TOP_DIR" != "$APP_DIR" ]; then DATA_DIR="$TOP_DIR/data"; else DATA_DIR="data"; fi
+fi
 case "$DATA_DIR" in /*) ;; *) DATA_DIR="$APP_DIR/$DATA_DIR" ;; esac
 export DATA_DIR
 
@@ -269,18 +320,41 @@ cmd_tray() {
 }
 
 cmd_autostart() {
+  local plist="$HOME/Library/LaunchAgents/studio.potenfyr.fyrdrop.plist"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    # Same LaunchAgent that Admin > Settings > "Start on startup" writes.
+    case "${1:-on}" in
+      on)
+        mkdir -p "$(dirname "$plist")"
+        cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>studio.potenfyr.fyrdrop</string>
+  <key>ProgramArguments</key><array><string>$LAUNCHER</string><string>start</string></array>
+  <key>WorkingDirectory</key><string>$TOP_DIR</string>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+        say "Enabled: starts when you log in ($plist)." ;;
+      off) rm -f "$plist"; say "Autostart off." ;;
+      status) if [ -f "$plist" ]; then say "on (LaunchAgent)"; else say "off"; fi ;;
+      *) die "usage: fyrdrop.sh autostart [on|off|status]" ;;
+    esac
+    return
+  fi
   case "${1:-on}" in
     on)
       if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
         mkdir -p "$HOME/.config/systemd/user"
         cat >"$HOME/.config/systemd/user/fyrdrop.service" <<EOF
 [Unit]
-Description=FYRDrop ($APP_DIR)
+Description=FYRDrop ($TOP_DIR)
 After=network-online.target
 
 [Service]
-WorkingDirectory=$APP_DIR
-ExecStart=$APP_DIR/fyrdrop.sh run
+WorkingDirectory=$TOP_DIR
+ExecStart=$LAUNCHER run
 Restart=always
 RestartSec=3
 Environment=FYRDROP_MANAGED=1
@@ -288,11 +362,19 @@ Environment=FYRDROP_MANAGED=1
 [Install]
 WantedBy=default.target
 EOF
-        systemctl --user daemon-reload && systemctl --user enable --now fyrdrop.service
-        say "Enabled: systemd user service 'fyrdrop'. For start at boot without login: loginctl enable-linger $USER"
+        systemctl --user daemon-reload || die "systemctl --user daemon-reload failed"
+        if supervisor_pid >/dev/null 2>&1; then
+          # Already running via ./fyrdrop.sh start: starting the unit now would clash on the port.
+          systemctl --user enable fyrdrop.service
+          say "Enabled: systemd user service 'fyrdrop' (takes over at the next login; the running copy stays up)."
+        else
+          systemctl --user enable --now fyrdrop.service
+          say "Enabled and started: systemd user service 'fyrdrop'."
+        fi
+        say "For start at boot without login: loginctl enable-linger $USER"
       else
         mkdir -p "$HOME/.config/autostart"
-        printf '[Desktop Entry]\nType=Application\nName=FYRDrop\nExec=%s start\nIcon=%s\nX-GNOME-Autostart-enabled=true\n' "$APP_DIR/fyrdrop.sh" "$ICON" >"$HOME/.config/autostart/fyrdrop.desktop"
+        printf '[Desktop Entry]\nType=Application\nName=FYRDrop\nExec=%s start\nIcon=%s\nX-GNOME-Autostart-enabled=true\n' "$LAUNCHER" "$ICON" >"$HOME/.config/autostart/fyrdrop.desktop"
         say "Enabled: starts when you log in (~/.config/autostart/fyrdrop.desktop)."
       fi
       ;;
@@ -301,7 +383,12 @@ EOF
       rm -f "$HOME/.config/autostart/fyrdrop.desktop"
       say "Autostart off."
       ;;
-    *) die "usage: fyrdrop.sh autostart [on|off]" ;;
+    status)
+      if [ -f "$HOME/.config/systemd/user/fyrdrop.service" ] && systemctl --user is-enabled fyrdrop.service >/dev/null 2>&1; then say "on (systemd user service)"
+      elif [ -f "$HOME/.config/autostart/fyrdrop.desktop" ]; then say "on (desktop autostart)"
+      else say "off"; fi
+      ;;
+    *) die "usage: fyrdrop.sh autostart [on|off|status]" ;;
   esac
 }
 
@@ -318,6 +405,6 @@ case "${1:-help}" in
   autostart) shift; cmd_autostart "${1:-on}" ;;
   run) ensure_ready; wait_for_lock; exec "$BUN" src/server/index.ts ;;
   __supervise) supervise ;;
-  help | -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,/^set -uo/{/^set -uo/!p;}' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' - try ./fyrdrop.sh help" ;;
 esac

@@ -68,25 +68,41 @@ Files · Notepad · Links · Gallery · Certificates · P2P Transfer · Covert T
 
 ## 🖥 Quick start (Windows tray app / Linux script)
 
-Download `fyrdrop-<tag>-windows-portable.zip` from the releases, unzip it anywhere and double-click **`FYRDrop.exe`**. It runs the server in the background from that folder (nothing is unpacked elsewhere or installed system-wide) and adds a tray icon with:
+FYRDrop is **portable**: the launcher keeps the app in a `.fyrdrop.bin` folder next to itself and your data in `data/`, so the folder you see stays clean:
+
+```
+FYRDrop/
+  FYRDrop.exe       (or fyrdrop.sh on Linux / macOS)
+  .fyrdrop.bin/     code, Bun runtime, dependencies, logs - replaced by updates (hidden on Windows)
+  data/             database, uploads, keys - never touched by updates
+```
+
+Deleting `.fyrdrop.bin` and starting again reinstalls the app and keeps your data. Nothing is installed system-wide.
+
+**Windows:** download `fyrdrop-<tag>-windows-portable.zip` from the releases (everything included, works offline), unzip it anywhere and double-click **`FYRDrop.exe`**. Or download only **`FYRDrop.exe`** into an empty folder: the first start downloads the newest release into `.fyrdrop.bin`. It runs the server in the background and adds a tray icon with:
 
 - **Open FYRDrop**, copy the network address
 - the **setup code** (first run), the **instance PIN** (click to copy) and who the superadmin is
 - **Start / Restart / Stop** the server - it is also restarted automatically if it stops
+- **Start with Windows** (on/off, the same switch as Admin → Settings → *Start on startup*)
 - **Updates**: check, install (download + verify + build), restart to apply
-- data folder, server / update logs, **Start with Windows**, open-browser-on-start, *Repair* (reinstall + rebuild)
+- folders, server / update logs, open-browser-on-start, *Repair* (reinstall + rebuild)
 
-From a git checkout: `bun run launcher:windows` builds `FYRDrop.exe` into the folder (it needs the .NET Framework that ships with Windows). It uses `runtimeun.exe`, Bun on `PATH`, or offers to download a portable Bun into `runtime\`.
+From a git checkout: `bun run launcher:windows` builds `FYRDrop.exe` into the checkout (it needs the .NET Framework that ships with Windows). Next to `package.json` it runs the checkout in place with data in `data\`. It uses `runtime\bun.exe`, Bun on `PATH`, or offers to download a portable Bun into `runtime\`.
 
-On **Linux / macOS** use `./fyrdrop.sh`:
+**Linux / macOS:** download `fyrdrop-<tag>-portable-unix.tar.gz` (or just `fyrdrop.sh` into an empty folder) and use `./fyrdrop.sh`:
 
 ```bash
 ./fyrdrop.sh start        # background, supervised; prints address, setup code and PIN
 ./fyrdrop.sh info | status | logs -f | open | restart | stop
 ./fyrdrop.sh update install   # download, verify, build, restart; rolls back if the new version fails
-./fyrdrop.sh autostart on     # systemd user service (or XDG autostart)
+./fyrdrop.sh autostart on|off|status   # systemd user service, XDG autostart, or a LaunchAgent on macOS
 ./fyrdrop.sh tray             # tray icon with the same menu (needs `yad`; started by `start` when present)
 ```
+
+### Start on startup
+
+Switch it from **Admin → Settings → Start on startup** (superadmin), the Windows tray menu (*Start with Windows*) or `./fyrdrop.sh autostart`. All three write the same entry, so they always agree. On Windows it is a per-user `Run` entry that starts the tray app without opening a browser; if it was turned off in Task Manager → Startup apps, Settings says so and turning it on clears that. Docker uses its restart policy instead.
 
 ### Updates
 
@@ -94,10 +110,14 @@ Releases are found on GitHub (Admin → Settings → Updates, the tray menu, or 
 
 1. downloads `fyrdrop-<tag>-source.tar.gz` and checks it against the release's `SHA256SUMS`;
 2. installs dependencies and builds it in `data/update/staging` while the old version keeps running;
-3. on restart, swaps the new files **in place** - `data/`, `runtime/`, `.env`, `logs/` and `FYRDrop.exe` are never touched, the replaced files go to `data/update/rollback-*`;
+3. on restart, swaps the new files **in place** - `data/`, `runtime/`, `.env`, `logs/`, `launcher.ini` and `FYRDrop.exe` are never touched, the replaced files go to `data/update/rollback-*`;
 4. waits for the new version to answer `/health`; if it does not within 2 minutes, the previous files are put back and the old version is started again.
 
 Git checkouts update by checking out the release tag; Docker updates by pulling the new image.
+
+### Releases
+
+The release workflow keeps one GitHub release per `version` in `package.json`. Every push to `main` rebuilds it: if the release for that version exists, its tag moves to the new commit and its files are replaced in place; if not, a new release is created with generated notes. Bump `version` to publish a new release (installed copies only offer an update when the version goes up). The Docker image gets the same version tags.
 
 ## 🚀 Quick start (Docker)
 

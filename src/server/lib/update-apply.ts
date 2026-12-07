@@ -84,7 +84,7 @@ async function move(from: string, to: string) {
 
 /** Top-level entries that belong to this installation, not to a release. */
 function keepSet() {
-  const keep = new Set([".env", "runtime", "logs", ".git", "FYRDrop.exe", "FYRDrop.exe.config"]);
+  const keep = new Set([".env", "runtime", "logs", ".git", "FYRDrop.exe", "FYRDrop.exe.config", "launcher.ini", ".fyrdrop.pid"]);
   const rel = path.relative(app, data);
   if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) keep.add(rel.split(/[\\/]/)[0]!);
   return keep;

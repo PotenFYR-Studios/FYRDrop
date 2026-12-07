@@ -50,7 +50,7 @@ async function buildIco() {
 }
 
 function findCsc(): string {
-  const win = process.env.WINDIR ?? "C:\Windows";
+  const win = process.env.WINDIR ?? "C:\\Windows";
   for (const fw of ["Framework64", "Framework"]) {
     const p = path.join(win, "Microsoft.NET", fw, "v4.0.30319", "csc.exe");
     if (fs.existsSync(p)) return p;

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, copyText, timeAgo } from "../../api";
 import { Icon } from "../../icons";
 import { Badge, Btn, Card, Empty, Input, Label, Modal, PageHeader, Spinner, useToast, useSync } from "../../ui";
-import type { UpdateCheck, UpdateStatus } from "../../api";
+import type { AutostartState, UpdateCheck, UpdateStatus } from "../../api";
 import MailSettings from "../../components/MailSettings";
 import SystemConfigCard from "../../components/SystemConfigCard";
 import HttpsCard from "../../components/HttpsCard";
@@ -179,6 +179,8 @@ export default function AdminSettings() {
         </Card>
       )}
 
+      {mayConfigure && isSuperadmin && <AutostartCard />}
+
       {mayConfigure && (
       <div className="mb-6 grid gap-5 lg:grid-cols-2">
         <Card className="p-5">
@@ -296,6 +298,71 @@ export default function AdminSettings() {
         </div>
       )}
     </div>
+  );
+}
+
+/* ------------------------------- Autostart -------------------------------- */
+
+const AUTOSTART_HOW: Record<string, string> = {
+  "windows-run": "Windows starts FYRDrop.exe in the tray when you sign in. The same switch is in the tray menu.",
+  "systemd-user": "A systemd user service runs FYRDrop. Same as ./fyrdrop.sh autostart on.",
+  xdg: "Your desktop starts FYRDrop when you sign in. Same as ./fyrdrop.sh autostart on.",
+  launchagent: "A LaunchAgent starts FYRDrop when you log in. Same as ./fyrdrop.sh autostart on.",
+};
+
+function AutostartCard() {
+  const { push } = useToast();
+  const [st, setSt] = useState<AutostartState | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.autostart().then(setSt).catch(() => setSt({ supported: false, enabled: false, method: null, reason: "Could not read the startup setting." }));
+  }, []);
+
+  const toggle = async () => {
+    if (!st) return;
+    setBusy(true);
+    try {
+      const r = await api.setAutostart(!st.enabled);
+      setSt(r);
+      push("ok", r.enabled ? "FYRDrop now starts with this computer" : "FYRDrop no longer starts with this computer");
+    } catch (e) {
+      push("err", e instanceof Error ? e.message : "Could not change the startup setting");
+      api.autostart().then(setSt).catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="mb-6 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 flex-1">
+          <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-white">
+            <Icon name="power" size={15} className="text-indigo-300" />
+            Start on startup
+            {st && <Badge tone={!st.supported ? "default" : st.enabled ? "ok" : "default"}>{!st.supported ? "not available" : st.enabled ? "on" : "off"}</Badge>}
+          </h2>
+          <p className="max-w-3xl text-xs leading-relaxed text-slate-500">
+            {!st ? "Checking…" : st.supported ? (AUTOSTART_HOW[st.method ?? ""] ?? "Starts FYRDrop with this computer.") : st.reason}
+          </p>
+          {st?.note && <p className="mt-1.5 max-w-3xl text-[11px] text-slate-500">{st.note}</p>}
+        </div>
+        {st?.supported && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={st.enabled}
+            aria-label="Start FYRDrop on startup"
+            disabled={busy}
+            onClick={() => void toggle()}
+            className={`relative h-6 w-11 shrink-0 rounded-full border transition disabled:opacity-50 ${st.enabled ? "border-indigo-400/50 bg-indigo-500" : "border-white/10 bg-white/10"}`}
+          >
+            <span className={`absolute top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow transition-all ${st.enabled ? "left-[22px]" : "left-0.5"}`} />
+          </button>
+        )}
+      </div>
+    </Card>
   );
 }
 

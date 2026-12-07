@@ -1,8 +1,16 @@
 // FYRDrop tray launcher for Windows.
 //
-// Put FYRDrop.exe in the FYRDrop folder (next to package.json) and run it. It
-// works in place - nothing is unpacked to a temp folder - so the app files stay
-// plain files that the built-in updater can replace:
+// Portable: put FYRDrop.exe in any folder and run it. The app lives next to it
+// in a hidden .fyrdrop.bin folder and your data in data\:
+//
+//   FYRDrop\
+//     FYRDrop.exe      <- this launcher
+//     .fyrdrop.bin\    <- code, Bun runtime, dependencies, logs (replaced by updates)
+//     data\            <- database, uploads, keys (never touched by updates)
+//
+// The first start downloads the newest release into .fyrdrop.bin; deleting that
+// folder reinstalls the app and keeps the data. Next to package.json (a source
+// checkout) it runs in place with data in .\data, as before. Then it:
 //
 //   1. finds the Bun runtime (runtime\bun.exe, then PATH) and offers to download
 //      a portable copy into runtime\ when there is none,
@@ -49,28 +57,24 @@ namespace FYRDrop.Launcher
         [STAThread]
         private static void Main(string[] args)
         {
-            string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+            string topDir = Path.GetDirectoryName(Application.ExecutablePath);
+            string appDir = Paths.AppDir(topDir);
             bool created;
-            string mutexName = "Local\\FYRDropTray-" + StableHash(appDir.ToLowerInvariant());
+            string mutexName = "Local\\FYRDropTray-" + StableHash(topDir.ToLowerInvariant());
             using (var mutex = new Mutex(true, mutexName, out created))
             {
                 if (!created)
                 {
                     // Already running for this folder: just open the app.
-                    var rt = Runtime.Read(Paths.DataDir(appDir));
+                    var rt = Runtime.Read(Paths.DataDir(topDir, appDir));
                     if (rt != null && rt.LocalUrl != null) Shell.Open(rt.LocalUrl);
                     else MessageBox.Show("FYRDrop is already running - look for its icon in the notification area.", "FYRDrop", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-                if (!File.Exists(Path.Combine(appDir, "package.json")) || !File.Exists(Path.Combine(appDir, "src", "server", "index.ts")))
-                {
-                    MessageBox.Show("FYRDrop.exe has to sit in the FYRDrop folder, next to package.json and the src folder.\n\nFolder: " + appDir, "FYRDrop", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2 for GitHub downloads
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                var ctx = new TrayContext(appDir, args.Contains("--no-browser") || args.Contains("--autostart"));
+                var ctx = new TrayContext(topDir, appDir, args.Contains("--no-browser") || args.Contains("--autostart"));
                 Application.Run(ctx);
                 GC.KeepAlive(mutex);
             }
@@ -86,11 +90,30 @@ namespace FYRDrop.Launcher
 
     internal static class Paths
     {
-        public static string DataDir(string appDir)
+        public const string BinName = ".fyrdrop.bin";
+
+        public static bool IsCheckout(string dir)
+        {
+            return File.Exists(Path.Combine(dir, "package.json")) && File.Exists(Path.Combine(dir, "src", "server", "index.ts"));
+        }
+
+        /// <summary>Where the app files live: the exe's own folder in a source checkout, else .fyrdrop.bin next to it.</summary>
+        public static string AppDir(string topDir)
+        {
+            return IsCheckout(topDir) ? topDir : Path.Combine(topDir, BinName);
+        }
+
+        public static bool Portable(string topDir, string appDir)
+        {
+            return !string.Equals(topDir, appDir, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>DATA_DIR, else .env in the app folder, else data\ next to the exe (portable) or in the checkout.</summary>
+        public static string DataDir(string topDir, string appDir)
         {
             string env = Environment.GetEnvironmentVariable("DATA_DIR");
             if (string.IsNullOrEmpty(env)) env = DotEnv(appDir, "DATA_DIR");
-            if (string.IsNullOrEmpty(env)) return Path.Combine(appDir, "data");
+            if (string.IsNullOrEmpty(env)) return Path.Combine(Portable(topDir, appDir) ? topDir : appDir, "data");
             return Path.GetFullPath(Path.IsPathRooted(env) ? env : Path.Combine(appDir, env));
         }
 
@@ -225,6 +248,8 @@ namespace FYRDrop.Launcher
     {
         private enum State { Preparing, Starting, Running, Stopped, Updating, Failed }
 
+        private const string Repo = "PotenFYR-Studios/FYRDrop";
+        private readonly string topDir;
         private readonly string appDir;
         private readonly string dataDir;
         private readonly string logDir;
@@ -249,10 +274,11 @@ namespace FYRDrop.Launcher
         private bool suppressBrowser;
         private bool browserOpened;
 
-        public TrayContext(string appDir, bool noBrowser)
+        public TrayContext(string topDir, string appDir, bool noBrowser)
         {
+            this.topDir = topDir;
             this.appDir = appDir;
-            dataDir = Paths.DataDir(appDir);
+            dataDir = Paths.DataDir(topDir, appDir);
             logDir = Path.Combine(appDir, "logs");
             settings = new Settings(appDir);
             suppressBrowser = noBrowser;
@@ -280,7 +306,16 @@ namespace FYRDrop.Launcher
         {
             try
             {
+                if (!Paths.IsCheckout(appDir))
+                {
+                    bool ok = AskOnUi("FYRDrop is not installed in this folder yet.\n\nDownload the newest release from GitHub into\n" + appDir + " ?\n\nYour data will be kept in\n" + dataDir, "FYRDrop - first start");
+                    if (!ok) { SetState(State.Failed, "Not installed. Restart FYRDrop.exe to download it."); return; }
+                    SetState(State.Preparing, "Downloading FYRDrop");
+                    Balloon("Installing FYRDrop", "Downloading the newest release - this takes a minute.", ToolTipIcon.Info);
+                    DownloadApp();
+                }
                 Directory.CreateDirectory(logDir);
+                if (Paths.Portable(topDir, appDir)) Hide(appDir);
                 SetState(State.Preparing, "Looking for the Bun runtime");
                 bun = FindBun();
                 if (bun == null)
@@ -361,6 +396,75 @@ namespace FYRDrop.Launcher
             return dest;
         }
 
+        /// <summary>Unpack the newest release's source archive (with the built web app) into .fyrdrop.bin.</summary>
+        private void DownloadApp()
+        {
+            string tmp = Path.Combine(topDir, ".fyrdrop.download");
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            Directory.CreateDirectory(tmp);
+            Hide(tmp);
+            string url = null, tag = null;
+            using (var wc = new WebClient())
+            {
+                wc.Headers.Add("User-Agent", "FYRDrop-launcher");
+                wc.Headers.Add("Accept", "application/vnd.github+json");
+                var d = Json.Obj(wc.DownloadString("https://api.github.com/repos/" + Repo + "/releases/latest"));
+                tag = Json.Str(d, "tag_name");
+                object assets;
+                if (d != null && d.TryGetValue("assets", out assets) && assets is object[])
+                    foreach (object a in (object[])assets)
+                    {
+                        var ad = a as Dictionary<string, object>;
+                        string n = Json.Str(ad, "name");
+                        if (n != null && n.EndsWith("-source.tar.gz")) { url = Json.Str(ad, "browser_download_url"); break; }
+                    }
+                if (url == null) url = Json.Str(d, "tarball_url");
+                if (url == null) throw new Exception("No FYRDrop release was found on GitHub.");
+                Log("downloading " + (tag ?? "?") + " from " + url);
+                wc.Headers.Remove("Accept");
+                wc.DownloadFile(url, Path.Combine(tmp, "app.tar.gz"));
+            }
+            // tar.exe ships with Windows 10 (1803) and later.
+            string tar = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
+            if (!File.Exists(tar)) throw new Exception("tar.exe was not found. FYRDrop needs Windows 10 (1803) or newer.");
+            Directory.CreateDirectory(Path.Combine(tmp, "x"));
+            var psi = new ProcessStartInfo(tar, "-xzf app.tar.gz -C x") { WorkingDirectory = tmp, UseShellExecute = false, CreateNoWindow = true };
+            using (var p = Process.Start(psi))
+            {
+                p.WaitForExit();
+                if (p.ExitCode != 0) throw new Exception("Unpacking the download failed (tar exit code " + p.ExitCode + ").");
+            }
+            // The archive has one top-level folder (fyrdrop/ or owner-repo-sha/).
+            string root = Path.Combine(tmp, "x");
+            var subdirs = Directory.GetDirectories(root);
+            if (!File.Exists(Path.Combine(root, "package.json")) && subdirs.Length == 1) root = subdirs[0];
+            if (!Paths.IsCheckout(root)) throw new Exception("The download does not look like FYRDrop.");
+            Directory.CreateDirectory(appDir);
+            foreach (string dir in Directory.GetDirectories(root))
+            {
+                string dest = Path.Combine(appDir, Path.GetFileName(dir));
+                if (!Directory.Exists(dest)) Directory.Move(dir, dest);
+            }
+            foreach (string file in Directory.GetFiles(root))
+            {
+                string dest = Path.Combine(appDir, Path.GetFileName(file));
+                if (!File.Exists(dest)) File.Move(file, dest);
+            }
+            try { Directory.Delete(tmp, true); } catch { }
+            Hide(appDir);
+            Log("installed " + (tag ?? "FYRDrop") + " into " + appDir);
+        }
+
+        private static void Hide(string dir)
+        {
+            try
+            {
+                var info = new DirectoryInfo(dir);
+                if (info.Exists && (info.Attributes & FileAttributes.Hidden) == 0) info.Attributes |= FileAttributes.Hidden;
+            }
+            catch { }
+        }
+
         private bool RunStep(string[] args)
         {
             var psi = new ProcessStartInfo(bun, string.Join(" ", args))
@@ -418,6 +522,9 @@ namespace FYRDrop.Launcher
             };
             psi.EnvironmentVariables["FYRDROP_SUPERVISED"] = "1";
             psi.EnvironmentVariables["FYRDROP_APP_DIR"] = appDir;
+            psi.EnvironmentVariables["FYRDROP_LAUNCHER"] = Application.ExecutablePath;
+            // Always absolute, so the server, the update helper and this launcher agree on it.
+            psi.EnvironmentVariables["DATA_DIR"] = dataDir;
             if (string.IsNullOrEmpty(psi.EnvironmentVariables["NODE_ENV"])) psi.EnvironmentVariables["NODE_ENV"] = "production";
             RotateLog("server.log");
             var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -618,18 +725,20 @@ namespace FYRDrop.Launcher
 
             menu.Items.Add(new ToolStripSeparator());
             var folders = new ToolStripMenuItem("Folders and logs");
-            folders.DropDownItems.Add(new ToolStripMenuItem("Open the FYRDrop folder", null, (s, e) => Shell.Open(appDir)));
+            folders.DropDownItems.Add(new ToolStripMenuItem("Open the FYRDrop folder", null, (s, e) => Shell.Open(topDir)));
+            if (Paths.Portable(topDir, appDir)) folders.DropDownItems.Add(new ToolStripMenuItem("Open the app files (.fyrdrop.bin)", null, (s, e) => Shell.Open(appDir)));
             folders.DropDownItems.Add(new ToolStripMenuItem("Open the data folder", null, (s, e) => Shell.Open(dataDir)));
             folders.DropDownItems.Add(new ToolStripMenuItem("Server log", null, (s, e) => Shell.Open(Path.Combine(logDir, "server.log"))));
             folders.DropDownItems.Add(new ToolStripMenuItem("Launcher log", null, (s, e) => Shell.Open(Path.Combine(logDir, "launcher.log"))));
             folders.DropDownItems.Add(new ToolStripMenuItem("Update log", null, (s, e) => Shell.Open(Path.Combine(dataDir, "update", "apply.log"))) { Enabled = File.Exists(Path.Combine(dataDir, "update", "apply.log")) });
             menu.Items.Add(folders);
 
+            var autostart = new ToolStripMenuItem(AutostartBlocked() ? "Start with Windows (off in Task Manager)" : "Start with Windows", null, (s, e) => ToggleAutostart()) { Checked = AutostartEnabled() && !AutostartBlocked(), CheckOnClick = false };
+            menu.Items.Add(autostart);
+
             var opts = new ToolStripMenuItem("Options");
-            var autostart = new ToolStripMenuItem("Start with Windows", null, (s, e) => ToggleAutostart()) { Checked = AutostartEnabled() };
             var browser = new ToolStripMenuItem("Open the browser when FYRDrop starts", null, (s, e) => settings.Set("openBrowser", !settings.Get("openBrowser", true))) { Checked = settings.Get("openBrowser", true) };
             var repair = new ToolStripMenuItem("Repair: reinstall dependencies and rebuild", null, (s, e) => Repair()) { Enabled = bun != null };
-            opts.DropDownItems.Add(autostart);
             opts.DropDownItems.Add(browser);
             opts.DropDownItems.Add(new ToolStripSeparator());
             opts.DropDownItems.Add(repair);
@@ -745,22 +854,45 @@ namespace FYRDrop.Launcher
         }
 
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private string RunValueName { get { return "FYRDrop-" + Program.StableHash(appDir.ToLowerInvariant()); } }
+        // Keyed on the exe's folder; src/server/lib/autostart.ts computes the same name.
+        private string RunValueName { get { return "FYRDrop-" + Program.StableHash(topDir.ToLowerInvariant()); } }
 
         private bool AutostartEnabled()
         {
             try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunValueName) != null; } catch { return false; }
         }
 
+        // Task Manager > Startup apps keeps its own switch here (odd first byte = disabled).
+        private const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+        private bool AutostartBlocked()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(ApprovedKey))
+                {
+                    var v = k != null ? k.GetValue(RunValueName) as byte[] : null;
+                    return AutostartEnabled() && v != null && v.Length > 0 && (v[0] & 1) == 1;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Same entry Admin > Settings > "Start on startup" writes, so both always agree.</summary>
         private void ToggleAutostart()
         {
             try
             {
+                bool turnOn = !AutostartEnabled() || AutostartBlocked();
                 using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
-                    if (k.GetValue(RunValueName) != null) k.DeleteValue(RunValueName, false);
-                    else k.SetValue(RunValueName, "\"" + Application.ExecutablePath + "\" --autostart");
+                    if (turnOn) k.SetValue(RunValueName, "\"" + Application.ExecutablePath + "\" --autostart");
+                    else k.DeleteValue(RunValueName, false);
                 }
+                if (turnOn)
+                    using (var a = Registry.CurrentUser.OpenSubKey(ApprovedKey, true))
+                        if (a != null) a.DeleteValue(RunValueName, false);
+                Balloon("FYRDrop", turnOn ? "FYRDrop now starts when you sign in to Windows." : "FYRDrop no longer starts with Windows.", ToolTipIcon.Info);
             }
             catch (Exception ex) { MessageBox.Show("Could not change autostart: " + ex.Message, "FYRDrop"); }
         }

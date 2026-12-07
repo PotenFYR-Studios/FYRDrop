@@ -434,6 +434,15 @@ export function onAuthLost(fn: typeof authLost) {
   authLost = fn;
 }
 
+/** Start FYRDrop with the host computer (Admin > Settings, superadmin only). */
+export interface AutostartState {
+  supported: boolean;
+  enabled: boolean;
+  method: "windows-run" | "systemd-user" | "xdg" | "launchagent" | null;
+  reason?: string;
+  note?: string;
+}
+
 async function req<T = any>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -671,6 +680,8 @@ export const api = {
   security: (q?: string) => req<any>(`/api/admin/security${q ? `?q=${encodeURIComponent(q)}` : ""}`),
   config: () => req<ConfigState>("/api/admin/config"),
   saveConfig: (p: Record<string, unknown>) => req<ConfigState & { ok: boolean; restartRequired: string[]; overriddenByEnv: string[] }>("/api/admin/config", post(p)),
+  autostart: () => req<AutostartState>("/api/admin/autostart"),
+  setAutostart: (enabled: boolean) => req<AutostartState & { ok: boolean }>("/api/admin/autostart", post({ enabled })),
   restartServer: () => req<{ ok: boolean; restarting: boolean }>("/api/admin/restart", post()),
   tls: () => req<TlsView>("/api/admin/tls"),
   saveTls: (p: { mode: "off" | "auto" | "custom"; names?: string[]; regenerate?: boolean; certPem?: string; keyPem?: string; httpRedirectPort?: number; hsts?: boolean }) =>
