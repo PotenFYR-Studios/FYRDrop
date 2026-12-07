@@ -170,7 +170,7 @@ export default function Devices() {
   useSync(() => void load(), { scopes: ["sessions"] });
 
   const accounts = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; username: string | null; avatar: string | null; color: string }>();
+    const map = new Map<string, { id: string; name: string; username: string | null; avatar: string | null; color: string; role?: string }>();
     for (const d of devices) if (d.account) map.set(d.account.id, d.account);
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [devices]);

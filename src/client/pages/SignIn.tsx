@@ -441,7 +441,7 @@ export default function SignIn() {
                   </div>
 
                   <div className="flex items-center gap-3 rounded-xl border border-[#232a3a] bg-[#12161f] p-3">
-                    <Avatar user={{ name: regName || username || "?", avatar: regAvatar, color: regColor }} size={44} />
+                    <Avatar user={{ name: regName || username || "?", avatar: regAvatar, color: regColor, username: username.trim().toLowerCase() || null }} size={44} />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-medium text-slate-300">Avatar &amp; accent</div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

@@ -93,8 +93,13 @@ export default function Users() {
         subtitle="Accounts on this instance. The owner account can manage everything."
         actions={
           <div className="flex items-center gap-2">
-            <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search accounts…" className="w-44 py-1.5 text-xs" />
-            <Badge tone="info">{users.length} accounts</Badge>
+            <div className="relative">
+              <Icon name="search" size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search accounts…" aria-label="Search accounts" className="w-52 py-2 pl-8 text-xs" />
+            </div>
+            <Badge tone="info">
+              <Icon name="users" size={12} /> {users.length} {users.length === 1 ? "account" : "accounts"}
+            </Badge>
           </div>
         }
       />
@@ -105,21 +110,27 @@ export default function Users() {
             <div className="text-[10px] uppercase tracking-wide text-slate-500">Accounts</div>
             <div className="text-xl font-semibold text-white">{users.length}</div>
           </div>
-          <Icon name="users" size={20} className="text-indigo-300" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-400/20 bg-indigo-400/10 text-indigo-300">
+            <Icon name="users" size={18} />
+          </div>
         </Card>
         <Card className="flex items-center justify-between p-4">
           <div>
             <div className="text-[10px] uppercase tracking-wide text-slate-500">Their items</div>
             <div className="text-xl font-semibold text-white">{totals.items}</div>
           </div>
-          <Icon name="folder" size={20} className="text-cyan-300" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/20 bg-cyan-400/10 text-cyan-300">
+            <Icon name="folder" size={18} />
+          </div>
         </Card>
         <Card className="flex items-center justify-between p-4">
           <div>
             <div className="text-[10px] uppercase tracking-wide text-slate-500">Their storage</div>
             <div className="text-xl font-semibold text-white">{humanSize(totals.bytes)}</div>
           </div>
-          <Icon name="drive" size={20} className="text-emerald-300" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
+            <Icon name="database" size={18} />
+          </div>
         </Card>
       </div>
 
@@ -178,11 +189,14 @@ export default function Users() {
                   </div>
                 </div>
                 {mayManage && (u.canManage !== false || u.id === me?.id) ? (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
                   <Btn size="sm" variant="soft" onClick={() => openEdit(u)} disabled={busy}>
-                    <Icon name="settings" size={13} /> Edit
+                    <Icon name="pencil" size={13} /> Edit
                   </Btn>
-                  <Link to={`/admin/devices?user=${u.id}`} className="inline-flex items-center gap-1.5 rounded-xl border border-[#2a3247] bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10">
+                  <Link
+                    to={`/admin/devices?user=${u.id}`}
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-indigo-400/30 hover:bg-white/[0.08]"
+                  >
                     <Icon name="smartphone" size={13} /> Devices
                   </Link>
                   <Btn size="sm" variant="soft" disabled={busy} onClick={() => void act(u, "Signed out", () => api.signOutUser(u.id), `Sign ${u.name} out of every device?`)}>
@@ -214,27 +228,34 @@ export default function Users() {
                     </Btn>
                   )}
                   {u.role !== "owner" && u.id !== me?.id && (
-                    <>
+                    <div className="ml-1 flex items-center gap-1.5 border-l border-white/10 pl-2.5">
                       <Btn
                         size="sm"
-                        variant={u.isBlocked ? "soft" : "danger"}
+                        variant={u.isBlocked ? "soft" : "warn"}
                         disabled={busy}
                         onClick={() => void act(u, u.isBlocked ? "Unblocked" : "Blocked", () => api.setUserBlocked(u.id, u.isBlocked === 0), `${u.isBlocked ? "Unblock" : "Block"} ${u.name}?`)}
                       >
-                        <Icon name={u.isBlocked ? "check" : "lock"} size={13} /> {u.isBlocked ? "Unblock" : "Block"}
+                        <Icon name={u.isBlocked ? "unlock" : "ban"} size={13} /> {u.isBlocked ? "Unblock" : "Block"}
                       </Btn>
-                      <Btn size="sm" variant="ghost" disabled={busy} onClick={() => void act(u, "Deleted", () => api.deleteUser(u.id, false), `Delete the account ${u.name}? Their devices are signed out and their items stay on disk.`)}>
-                        <Icon name="trash" size={13} />
+                      <Btn
+                        size="sm"
+                        variant="dangerSoft"
+                        disabled={busy}
+                        title="Delete the account but keep its items on disk"
+                        onClick={() => void act(u, "Deleted", () => api.deleteUser(u.id, false), `Delete the account ${u.name}? Their devices are signed out and their items stay on disk.`)}
+                      >
+                        <Icon name="userX" size={13} /> Delete
                       </Btn>
                       <Btn
                         size="sm"
                         variant="danger"
                         disabled={busy}
+                        title="Delete the account and every item it owns"
                         onClick={() => void act(u, "Deleted + purged", () => api.deleteUser(u.id, true), `Delete ${u.name} AND all ${u.itemCount} of their items permanently?`)}
                       >
-                        <Icon name="alert" size={13} /> Purge
+                        <Icon name="flame" size={13} /> Purge
                       </Btn>
-                    </>
+                    </div>
                   )}
                 </div>
                 ) : (

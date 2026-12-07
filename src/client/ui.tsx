@@ -57,7 +57,7 @@ export function Btn({
 }: {
   children: ReactNode;
   onClick?: () => void;
-  variant?: "primary" | "ghost" | "danger" | "soft";
+  variant?: "primary" | "ghost" | "danger" | "soft" | "dangerSoft" | "warn";
   size?: "sm" | "md" | "lg";
   disabled?: boolean;
   type?: "button" | "submit";
@@ -69,7 +69,7 @@ export function Btn({
   ariaLabel?: string;
   className?: string;
 }) {
-  const base = "inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-150 active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none";
+  const base = "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl font-medium transition-all duration-150 active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none";
   const sizes = { sm: "px-3 py-1.5 text-xs", md: "px-4 py-2 text-sm", lg: "px-5 py-2.5 text-base" };
   const variants = {
     primary:
@@ -77,6 +77,8 @@ export function Btn({
     ghost: "text-slate-300 hover:text-white hover:bg-white/5 border border-transparent",
     danger: "bg-gradient-to-b from-red-500 to-red-600 text-white border border-red-400/30 shadow-[0_8px_24px_-12px_rgba(239,68,68,0.8)] hover:from-red-400 hover:to-red-500",
     soft: "bg-white/[0.04] text-slate-200 hover:bg-white/[0.08] hover:border-indigo-400/30 border border-white/10",
+    dangerSoft: "bg-red-500/[0.08] text-red-300 border border-red-500/25 hover:bg-red-500/15 hover:border-red-400/50 hover:text-red-200",
+    warn: "bg-amber-500/[0.08] text-amber-300 border border-amber-500/25 hover:bg-amber-500/15 hover:border-amber-400/50 hover:text-amber-200",
   };
   const cls = `${base} ${sizes[size]} ${variants[variant]} ${disabled && href ? "pointer-events-none opacity-40" : ""} ${className}`;
   if (href) {
@@ -160,7 +162,7 @@ export function Badge({ children, tone = "default" }: { children: ReactNode; ton
     bad: "bg-red-500/10 text-red-300 border-red-500/30",
     info: "bg-indigo-500/10 text-indigo-300 border-indigo-500/30",
   };
-  return <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${tones[tone]}`}>{children}</span>;
+  return <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${tones[tone]}`}>{children}</span>;
 }
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
@@ -407,24 +409,20 @@ export function ItemMeta({ item }: { item: { uploadedBy: string; createdAt: numb
   );
 }
 
-export function Avatar({ user, size = 36 }: { user: { name: string; avatar: string | null; color: string } | null; size?: number }) {
-  if (!user) return <div className="rounded-full bg-white/10" style={{ width: size, height: size }} />;
-  return user.avatar ? (
-    <img src={user.avatar} alt={user.name} className="rounded-full object-cover" style={{ width: size, height: size }} />
-  ) : (
-    <div
-      className="flex items-center justify-center rounded-full font-semibold text-white"
-      style={{ width: size, height: size, background: `linear-gradient(135deg, ${user.color}, ${user.color}88)`, fontSize: size * 0.42 }}
-    >
-      {user.name.slice(0, 1).toUpperCase()}
-    </div>
-  );
+type AvatarUser = { name: string; avatar: string | null; color: string; id?: string; username?: string | null; role?: string };
+
+/** Photo when the account has one, otherwise its own doodle (the superadmin gets the crowned one). */
+export function Avatar({ user, size = 36 }: { user: AvatarUser | null; size?: number }) {
+  if (!user) return <div className="shrink-0 rounded-full bg-white/10" style={{ width: size, height: size }} />;
+  if (user.avatar) return <img src={user.avatar} alt={user.name} className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />;
+  return <Doodle seed={user.username || user.id || user.name} color={user.color} owner={user.role === "owner"} size={size} title={user.name} />;
 }
 
 /* ---------- Realtime ---------- */
 // One shared EventSource per tab (see sync.ts). Re-exported here so pages keep
 // importing from "../ui".
 import { useSync, useSyncStatus, type SyncStatus } from "./sync";
+import { Doodle } from "./doodle";
 export { useSync, useSyncStatus };
 export type { SyncStatus };
 

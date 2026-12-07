@@ -188,7 +188,7 @@ export default function Profile() {
         <Card className="p-6">
           <div className="mb-6 flex items-center gap-5">
             <div className="relative">
-              <Avatar user={{ name: name.trim() || user.name, avatar, color }} size={88} />
+              <Avatar user={{ name: name.trim() || user.name, avatar, color, id: user.id, username: user.username, role: user.role }} size={88} />
               {avatar && (
                 <button
                   onClick={() => {
@@ -207,10 +207,10 @@ export default function Profile() {
               <div className="flex gap-2">
                 <Btn variant="soft" size="sm" onClick={() => fileRef.current?.click()}><Icon name="camera" size={15} /> {avatar ? "Replace" : "Upload"} photo</Btn>
                 {avatar && (
-                  <Btn variant="ghost" size="sm" onClick={() => { setAvatar(null); setDirty(true); }}>Remove</Btn>
+                  <Btn variant="ghost" size="sm" onClick={() => { setAvatar(null); setDirty(true); }}>Use doodle</Btn>
                 )}
               </div>
-              <p className="text-xs text-slate-500">Images are resized to ≤200px before upload.</p>
+              <p className="text-xs text-slate-500">{avatar ? "Images are resized to ≤200px before upload." : "No photo yet, so you get your own doodle. Upload one any time."}</p>
             </div>
           </div>
 
