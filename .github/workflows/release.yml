@@ -1,16 +1,93 @@
 name: Release
 
+# One GitHub release per version in package.json, kept in step with main:
+#
+#   - package.json has a version with no release yet  -> tag v<version> at this
+#     commit and publish a new release (notes generated from the commits).
+#   - the release for that version already exists     -> rebuild, move the tag to
+#     this commit and replace the release files in place (notes are kept).
+#
+# So: commit as usual and the current release follows main. Bump "version" in
+# package.json to ship a new release; installed copies only offer an update when
+# the version number goes up.
+#
+# Runs on pushes to main, on a pushed v* tag (must match package.json) and by
+# hand. Tags created here use GITHUB_TOKEN, so they do not trigger this again.
+
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "COMMONS-CLAUSE"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/ghcr-cleanup.yml"
+  workflow_dispatch:
+    inputs:
+      force_new_notes:
+        description: "Regenerate the release notes of an existing release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
-  packages: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  binaries:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bunx tsc --noEmit
+      - name: Version and release state
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version package.json)
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::package.json version '$version' is not semver"; exit 1
+          fi
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Pushed tag $GITHUB_REF_NAME does not match package.json version $version ($tag). Bump package.json or push $tag."
+            exit 1
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exists=true; else exists=false; fi
+          case "$version" in *-*) pre=true ;; *) pre=false ;; esac
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "exists=$exists"
+            echo "prerelease=$pre"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$exists" = true ]; then
+            echo "### Updating release $tag in place (same version)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Creating new release $tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  binaries:
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -22,65 +99,79 @@ jobs:
         run: bun run build
 
       # Standalone executables (client bundle is embedded via dist/public)
-      - name: Build linux x64
-        run: bun build --compile --target=bun-linux-x64 --outfile dist/bin/fyrdrop-linux-x64 src/server/index.ts
-      - name: Build linux arm64
-        run: bun build --compile --target=bun-linux-arm64 --outfile dist/bin/fyrdrop-linux-arm64 src/server/index.ts
-      - name: Build windows x64
-        run: bun build --compile --target=bun-windows-x64 --outfile dist/bin/fyrdrop-windows-x64.exe src/server/index.ts
-      - name: Build macOS arm64
-        run: bun build --compile --target=bun-darwin-arm64 --outfile dist/bin/fyrdrop-macos-arm64 src/server/index.ts
-      - name: Build macOS x64
-        run: bun build --compile --target=bun-darwin-x64 --outfile dist/bin/fyrdrop-macos-x64 src/server/index.ts
+      - name: Build standalone binaries
+        run: |
+          for t in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            name=${t/darwin/macos}
+            bun build --compile --target=bun-$t --outfile dist/bin/fyrdrop-$name src/server/index.ts
+          done
+          bun build --compile --target=bun-windows-x64 --outfile dist/bin/fyrdrop-windows-x64.exe src/server/index.ts
 
       # Bun needs the built client at dist/public next to the binary; pack it separately.
       - name: Package client bundle
         run: |
-          cd dist/public
-          tar -czf ../../fyrdrop-client-${GITHUB_REF_NAME}.tar.gz .
-          cd ../..
-          zip -qr fyrdrop-client-${GITHUB_REF_NAME}.zip dist/public
+          (cd dist/public && tar -czf "../../fyrdrop-client-$TAG.tar.gz" .)
+          zip -qr "fyrdrop-client-$TAG.zip" dist/public
 
       - name: Package archives
         run: |
           cd dist/bin
           chmod +x fyrdrop-linux-* fyrdrop-macos-*
-          tar -czf fyrdrop-${GITHUB_REF_NAME}-linux-x64.tar.gz fyrdrop-linux-x64
-          tar -czf fyrdrop-${GITHUB_REF_NAME}-linux-arm64.tar.gz fyrdrop-linux-arm64
-          zip -q fyrdrop-${GITHUB_REF_NAME}-windows-x64.zip fyrdrop-windows-x64.exe
-          tar -czf fyrdrop-${GITHUB_REF_NAME}-macos-arm64.tar.gz fyrdrop-macos-arm64
-          tar -czf fyrdrop-${GITHUB_REF_NAME}-macos-x64.tar.gz fyrdrop-macos-x64
+          for n in linux-x64 linux-arm64 macos-arm64 macos-x64; do
+            tar -czf "fyrdrop-$TAG-$n.tar.gz" "fyrdrop-$n"
+          done
+          zip -q "fyrdrop-$TAG-windows-x64.zip" fyrdrop-windows-x64.exe
           cd ../..
           cp eggs/pterodactyl/fyrdrop-egg.json fyrdrop-pterodactyl-egg.json
           cp eggs/pelican/fyrdrop-egg.json fyrdrop-pelican-egg.json
           cp eggs/feather/fyrdrop-egg.json fyrdrop-feather-egg.json
 
-      # Source archive the in-app updater prefers: the tree at this tag plus the
+      # Source archive the in-app updater prefers: the tree at this commit plus the
       # built web app, under one top-level folder (the updater strips it).
       - name: Package source for the updater
         run: |
           git archive --format=tar --prefix=fyrdrop/ HEAD > fyrdrop-src.tar
           mkdir -p stage/fyrdrop/dist && cp -r dist/public stage/fyrdrop/dist/public
           tar -rf fyrdrop-src.tar -C stage fyrdrop/dist/public
-          gzip -9 -c fyrdrop-src.tar > fyrdrop-${GITHUB_REF_NAME}-source.tar.gz
+          gzip -9 -c fyrdrop-src.tar > "fyrdrop-$TAG-source.tar.gz"
+
+      # Portable Linux/macOS folder: fyrdrop.sh with the app in .fyrdrop.bin
+      # (Bun and dependencies are fetched on first start). Plus the bare
+      # fyrdrop.sh, which downloads everything by itself.
+      - name: Package portable Linux/macOS folder
+        run: |
+          mkdir -p portable/FYRDrop/.fyrdrop.bin
+          tar -xf fyrdrop-src.tar -C portable/FYRDrop/.fyrdrop.bin --strip-components=1
+          cp fyrdrop.sh portable/FYRDrop/fyrdrop.sh
+          chmod +x portable/FYRDrop/fyrdrop.sh portable/FYRDrop/.fyrdrop.bin/fyrdrop.sh
+          tar -czf "fyrdrop-$TAG-portable-unix.tar.gz" -C portable FYRDrop
+          cp fyrdrop.sh release-fyrdrop.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: unix
+          if-no-files-found: error
           path: |
             dist/bin/*.tar.gz
             dist/bin/*.zip
             fyrdrop-client-*.tar.gz
             fyrdrop-client-*.zip
             fyrdrop-*-source.tar.gz
+            fyrdrop-*-portable-unix.tar.gz
+            release-fyrdrop.sh
             fyrdrop-pterodactyl-egg.json
             fyrdrop-pelican-egg.json
             fyrdrop-feather-egg.json
 
-  # Portable Windows folder: FYRDrop.exe (tray launcher), the Bun runtime,
-  # dependencies and the built web app. Unzip anywhere and double-click.
+  # Portable Windows folder: FYRDrop.exe (tray launcher) next to .fyrdrop.bin,
+  # which holds the code, Bun runtime, dependencies and built web app. Data goes
+  # to FYRDrop\data on first start. Unzip anywhere and double-click. The bare
+  # FYRDrop.exe is published too: on its own it downloads the app by itself.
   windows-portable:
+    needs: prepare
     runs-on: windows-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -95,27 +186,44 @@ jobs:
       - name: Assemble the portable folder
         shell: pwsh
         run: |
-          $out = "portable/FYRDrop"
-          New-Item -ItemType Directory -Force $out | Out-Null
+          $ErrorActionPreference = "Stop"
+          $top = "portable/FYRDrop"
+          $bin = "$top/.fyrdrop.bin"
+          New-Item -ItemType Directory -Force $bin | Out-Null
           git archive --format=zip -o src.zip HEAD
-          Expand-Archive src.zip -DestinationPath $out
-          Copy-Item -Recurse dist/public "$out/dist/public"
-          Copy-Item -Recurse node_modules "$out/node_modules"
-          Copy-Item FYRDrop.exe "$out/FYRDrop.exe"
-          New-Item -ItemType Directory -Force "$out/runtime" | Out-Null
+          Expand-Archive src.zip -DestinationPath $bin
+          New-Item -ItemType Directory -Force "$bin/dist" | Out-Null
+          Copy-Item -Recurse dist/public "$bin/dist/public"
+          Copy-Item -Recurse node_modules "$bin/node_modules"
+          Copy-Item FYRDrop.exe "$top/FYRDrop.exe"
+          New-Item -ItemType Directory -Force "$bin/runtime" | Out-Null
           Invoke-WebRequest "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64-baseline.zip" -OutFile bun.zip
           Expand-Archive bun.zip -DestinationPath bunx
-          Copy-Item (Get-ChildItem bunx -Recurse -Filter bun.exe | Select-Object -First 1).FullName "$out/runtime/bun.exe"
-          Compress-Archive -Path $out -DestinationPath "fyrdrop-$env:GITHUB_REF_NAME-windows-portable.zip" -CompressionLevel Optimal
+          Copy-Item (Get-ChildItem bunx -Recurse -Filter bun.exe | Select-Object -First 1).FullName "$bin/runtime/bun.exe"
+          # Compress-Archive skips dot-folders on some hosts; .NET's ZipFile keeps the whole tree.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path "portable").Path, "$PWD/fyrdrop-$env:TAG-windows-portable.zip", [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          Copy-Item FYRDrop.exe "FYRDrop.exe.asset"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: fyrdrop-*-windows-portable.zip
+          if-no-files-found: error
+          path: |
+            fyrdrop-*-windows-portable.zip
+            FYRDrop.exe.asset
 
   publish:
-    needs: [binaries, windows-portable]
+    needs: [prepare, binaries, windows-portable]
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -124,38 +232,52 @@ jobs:
         run: |
           mkdir -p release
           find out -type f -exec mv {} release/ \;
+          mv release/FYRDrop.exe.asset release/FYRDrop.exe
+          mv release/release-fyrdrop.sh release/fyrdrop.sh
           cd release
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
-      - name: Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: release/*
 
-  docker-release:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Point the tag at this commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          current=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)
+          if [ "$current" = "$GITHUB_SHA" ]; then
+            echo "$TAG already points at $GITHUB_SHA"
+          else
+            git tag -f -a "$TAG" -m "FYRDrop $VERSION" "$GITHUB_SHA"
+            git push -f origin "refs/tags/$TAG"
+            echo "$TAG -> $GITHUB_SHA (was ${current:-none})"
+          fi
+
+      - name: Create or update the release
+        run: |
+          pre=""; [ "$PRERELEASE" = true ] && pre="--prerelease"
+          short=${GITHUB_SHA::7}
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating $TAG in place"
+            # Replace every file, then drop files this build no longer produces.
+            gh release upload "$TAG" release/* --clobber
+            keep=$(ls release)
+            gh release view "$TAG" --json assets -q '.assets[].name' | while read -r a; do
+              if ! printf '%s\n' "$keep" | grep -qxF "$a"; then
+                echo "removing stale asset $a"
+                gh release delete-asset "$TAG" "$a" -y
+              fi
+            done
+            args=(--title "FYRDrop $VERSION" $pre)
+            [ "$PRERELEASE" = true ] || args+=(--latest)
+            if [ "${{ inputs.force_new_notes }}" = "true" ]; then
+              notes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" -q .body)
+              args+=(--notes "$notes")
+            fi
+            gh release edit "$TAG" "${args[@]}"
+            echo "Updated **$TAG** to $short" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Creating $TAG"
+            args=(--title "FYRDrop $VERSION" --generate-notes --verify-tag $pre)
+            [ "$PRERELEASE" = true ] || args+=(--latest)
+            gh release create "$TAG" release/* "${args[@]}"
+            echo "Created **$TAG** at $short" >> "$GITHUB_STEP_SUMMARY"
+          fi
