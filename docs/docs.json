@@ -1,0 +1,485 @@
+{
+  "$schema": "https://docs.potenfyr.in/docs.schema.json",
+  "category": "Security & APIs",
+  "pages": [
+    {
+      "slug": "overview",
+      "title": "FYRDrop",
+      "summary": "Share files, notes, links and images across trusted devices.",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Architecture"
+        },
+        {
+          "type": "architecture",
+          "stages": [
+            "Browser or device",
+            "FYRDrop server",
+            "Local data directory"
+          ]
+        },
+        {
+          "type": "source",
+          "path": "src/server/index.ts",
+          "text": "Explore the implementation"
+        },
+        {
+          "type": "heading",
+          "text": "Configuration"
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Setting",
+            "Purpose"
+          ],
+          "rows": [
+            [
+              "DATA_DIR",
+              "Use persistent storage for the server data."
+            ],
+            [
+              "MAX_UPLOAD_MB",
+              "Limit the size of an upload in megabytes."
+            ]
+          ]
+        },
+        {
+          "type": "code",
+          "language": "dotenv",
+          "text": "PORT=3000\nDATA_DIR=./data\nMAX_UPLOAD_MB=512"
+        },
+        {
+          "type": "source",
+          "path": ".env.example",
+          "text": "Configuration reference"
+        },
+        {
+          "type": "heading",
+          "text": "Verification"
+        },
+        {
+          "type": "details",
+          "title": "How do I check the result?",
+          "text": "Create a note on one device and open it on another authorized device. Verify it remains available after a normal restart."
+        },
+        {
+          "type": "heading",
+          "text": "Workflows"
+        },
+        {
+          "type": "source",
+          "path": ".github/workflows/ci.yml",
+          "text": "CI"
+        },
+        {
+          "type": "source",
+          "path": ".github/workflows/docker.yml",
+          "text": "Docker Image"
+        },
+        {
+          "type": "source",
+          "path": ".github/workflows/ghcr-cleanup.yml",
+          "text": "GHCR cleanup"
+        },
+        {
+          "type": "source",
+          "path": ".github/workflows/release.yml",
+          "text": "Release"
+        }
+      ]
+    },
+    {
+      "slug": "operator-guide",
+      "title": "Set up a private workspace",
+      "summary": "Follow a first run, verify the result and diagnose a common failure in FYRDrop.",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Before you start"
+        },
+        {
+          "type": "paragraph",
+          "text": "Install Bun in the checkout and build the client before starting the server. Use a dedicated persistent data directory. Keep the first session on the host machine."
+        },
+        {
+          "type": "heading",
+          "text": "First run"
+        },
+        {
+          "type": "paragraph",
+          "text": "Open the local URL printed by the server, normally http://localhost:3000. Complete the first-boot superadmin password prompt, sign in and create a short note."
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "text": "bun install\nbun run build\nbun run start"
+        },
+        {
+          "type": "heading",
+          "text": "Check the result"
+        },
+        {
+          "type": "paragraph",
+          "text": "Reload the dashboard, then open the note from another authorized session. Restart using the same DATA_DIR and confirm the note is still present before storing real files."
+        },
+        {
+          "type": "details",
+          "title": "The site works but a file upload is rejected",
+          "text": "Compare the file size with the application limit and proxy limit. Check free space and the service account's access to DATA_DIR. Verify with a small sample file first."
+        },
+        {
+          "type": "source",
+          "path": ".env.example",
+          "text": "Configuration reference"
+        }
+      ]
+    },
+    {
+      "slug": "system-design",
+      "title": "Architecture and settings",
+      "summary": "Trace FYRDrop through its implementation and identify the settings that change the result.",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "How the parts fit together"
+        },
+        {
+          "type": "architecture",
+          "stages": [
+            "First boot",
+            "Database migrations",
+            "Account setup",
+            "Item storage"
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "Startup prepares directories, applies migrations and checks the initial account. Authentication and item routes have separate responsibilities. A working sign-in page confirms the client was served. Saving and reopening an item also exercises the server and persistent storage."
+        },
+        {
+          "type": "heading",
+          "text": "Settings and behavior"
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Control",
+            "What to check"
+          ],
+          "rows": [
+            [
+              "PORT / SERVER_PORT",
+              "Select the listening port. Avoid conflicting values."
+            ],
+            [
+              "DATA_DIR",
+              "Keep the same persistent location across deployments."
+            ],
+            [
+              "SESSION_TTL_DAYS",
+              "Control the session lifetime in days."
+            ],
+            [
+              "MAX_UPLOAD_MB",
+              "Set an upload ceiling and check any separate proxy limit."
+            ],
+            [
+              "THUMB_THREADS",
+              "Limit concurrent thumbnail work on small hosts."
+            ],
+            [
+              "TRUST_PROXY",
+              "Leave disabled unless a trusted reverse proxy supplies the client address."
+            ]
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Implementation map"
+        },
+        {
+          "type": "source",
+          "text": "Server startup and routing",
+          "path": "src/server/index.ts"
+        },
+        {
+          "type": "source",
+          "text": "Directories and migration logic",
+          "path": "src/server/db/index.ts"
+        },
+        {
+          "type": "source",
+          "text": "Account setup and sessions",
+          "path": "src/server/routes/auth.ts"
+        },
+        {
+          "type": "source",
+          "text": "File and note operations",
+          "path": "src/server/routes/items.ts"
+        },
+        {
+          "type": "source",
+          "text": "Backup routes",
+          "path": "src/server/routes/backup.ts"
+        },
+        {
+          "type": "heading",
+          "text": "Environment sample"
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Variable",
+            "Example value"
+          ],
+          "rows": [
+            [
+              "PORT",
+              "3000"
+            ],
+            [
+              "SERVER_PORT",
+              "3000"
+            ],
+            [
+              "DATA_DIR",
+              "./data"
+            ],
+            [
+              "SESSION_TTL_DAYS",
+              "30"
+            ],
+            [
+              "MAX_UPLOAD_MB",
+              "512"
+            ],
+            [
+              "THUMB_THREADS",
+              "1"
+            ],
+            [
+              "TRUST_PROXY",
+              "0"
+            ]
+          ]
+        },
+        {
+          "type": "source",
+          "text": "Open the example environment",
+          "path": ".env.example"
+        }
+      ]
+    },
+    {
+      "slug": "delivery-guide",
+      "title": "Tests and delivery",
+      "summary": "Run local checks and understand how changes to FYRDrop reach users.",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Local checks"
+        },
+        {
+          "type": "paragraph",
+          "text": "Run from the repository root in a clean checkout with the project toolchain installed."
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "text": "bun run typecheck\nbun run build"
+        },
+        {
+          "type": "paragraph",
+          "text": "Compare the client build with the production server. The two development commands run separate client and server processes. Check a cold start and a restart with existing data."
+        },
+        {
+          "type": "source",
+          "text": "Inspect the check or its implementation",
+          "path": "src/server/lib/config.ts"
+        },
+        {
+          "type": "heading",
+          "text": "Automation triggers"
+        },
+        {
+          "type": "paragraph",
+          "text": "Main pushes can refresh the current release without increasing the application version. The container and binary workflows are independent. Match the version in package.json with the channel you are testing."
+        },
+        {
+          "type": "source",
+          "text": "CI",
+          "path": ".github/workflows/ci.yml"
+        },
+        {
+          "type": "paragraph",
+          "text": "Triggered by push (branches main) · pull request."
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Job",
+            "Requires",
+            "Selected steps or reusable workflow"
+          ],
+          "rows": [
+            [
+              "check",
+              "No prerequisite job",
+              "Typecheck / Build client / Smoke test server"
+            ],
+            [
+              "docker",
+              "check",
+              "Docker build (validation)"
+            ]
+          ]
+        },
+        {
+          "type": "source",
+          "text": "Docker Image",
+          "path": ".github/workflows/docker.yml"
+        },
+        {
+          "type": "paragraph",
+          "text": "Triggered by push (branches main / tags v* / paths-ignore **.md, LICENSE, COMMONS-CLAUSE) · workflow dispatch."
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Job",
+            "Requires",
+            "Selected steps or reusable workflow"
+          ],
+          "rows": [
+            [
+              "build-push",
+              "No prerequisite job",
+              "Log in to GHCR / Docker metadata / Build and push"
+            ]
+          ]
+        },
+        {
+          "type": "source",
+          "text": "GHCR cleanup",
+          "path": ".github/workflows/ghcr-cleanup.yml"
+        },
+        {
+          "type": "paragraph",
+          "text": "Triggered by 17 3 * * 0 UTC · workflow run (workflows Docker Image, Release / types completed) · workflow dispatch."
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Job",
+            "Requires",
+            "Selected steps or reusable workflow"
+          ],
+          "rows": [
+            [
+              "cleanup",
+              "No prerequisite job",
+              "Remove untagged, orphaned and broken images"
+            ]
+          ]
+        },
+        {
+          "type": "source",
+          "text": "Release",
+          "path": ".github/workflows/release.yml"
+        },
+        {
+          "type": "paragraph",
+          "text": "Triggered by push (branches main / tags v* / paths-ignore **.md, LICENSE, COMMONS-CLAUSE, .github/workflows/ci.yml, .github/workflows/ghcr-cleanup.yml) · workflow dispatch."
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Job",
+            "Requires",
+            "Selected steps or reusable workflow"
+          ],
+          "rows": [
+            [
+              "prepare",
+              "No prerequisite job",
+              "Install dependencies / Typecheck / Version and release state"
+            ],
+            [
+              "binaries",
+              "prepare",
+              "Package archives / Package source for the updater / Package portable Linux/macOS folder"
+            ],
+            [
+              "windows-portable",
+              "prepare",
+              "Install dependencies / Build web app and tray launcher / Assemble the portable folder"
+            ],
+            [
+              "publish",
+              "prepare, binaries, windows-portable",
+              "Flatten and checksum / Point the tag at this commit / Create or update the release"
+            ]
+          ]
+        },
+        {
+          "type": "heading",
+          "text": "Inspect a run"
+        },
+        {
+          "type": "steps",
+          "items": [
+            "Open Actions and match the branch and commit to the change you are checking.",
+            "Inspect the first failed job and its prerequisites. A skipped job may have a branch filter or a failed dependency.",
+            "For published artifacts, compare the revision and filename with the release or deployment record before distributing it."
+          ]
+        },
+        {
+          "type": "link",
+          "text": "View workflow runs",
+          "href": "https://github.com/PotenFYR-Studios/FYRDrop/actions"
+        },
+        {
+          "type": "link",
+          "text": "Browse release history",
+          "href": "https://github.com/PotenFYR-Studios/FYRDrop/releases"
+        }
+      ]
+    },
+    {
+      "slug": "walkthrough",
+      "title": "FYRDrop walkthrough",
+      "summary": "Open a new note from the dashboard and draft a release checklist. The local UI uses sample data.",
+      "blocks": [
+        {
+          "type": "heading",
+          "text": "Dashboard"
+        },
+        {
+          "type": "paragraph",
+          "text": "Choose New note on the dashboard to open the notepad. The local example uses a sample account."
+        },
+        {
+          "type": "image",
+          "src": "assets/preview.png",
+          "alt": "FYRDrop · Dashboard"
+        },
+        {
+          "type": "heading",
+          "text": "Note editor"
+        },
+        {
+          "type": "paragraph",
+          "text": "Enter a title and a checklist. The editor shows the character count and import limits before the note is saved."
+        },
+        {
+          "type": "image",
+          "src": "assets/detail.png",
+          "alt": "FYRDrop · Note editor"
+        }
+      ]
+    }
+  ],
+  "logo": "assets/logo.png"
+}

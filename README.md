@@ -1,4 +1,6 @@
 <!-- markdownlint-disable -->
+<p align="center"><img src="docs/assets/logo.png" width="88" height="88" alt="FYRDrop logo"></p>
+
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:8b5cf6,50:ec4899,100:f97316&height=220&section=header&text=FYRDrop&fontSize=52&fontColor=ffffff&fontAlignY=34&desc=Self-hosted%20sharing%20hub%20for%20your%20own%20devices&descSize=18&descAlignY=55&animation=twinkling" width="100%" alt="FYRDrop banner"/>
@@ -19,6 +21,16 @@ Files · Notepad · Links · Gallery · Certificates · P2P Transfer · Covert T
 ```
 
 ---
+
+<!-- walkthrough -->
+## Visual walkthrough
+
+Open a new note from the dashboard and draft a release checklist. The local UI uses sample data.
+
+[![Dashboard followed by note editor](docs/assets/walkthrough.gif)](https://docs.potenfyr.in/repo/fyrdrop/)
+
+[1. Dashboard](docs/assets/preview.png) · [2. Note editor](docs/assets/detail.png) · [Open documentation](https://docs.potenfyr.in/repo/fyrdrop/)
+<!-- /walkthrough -->
 
 ## ✨ Features
 

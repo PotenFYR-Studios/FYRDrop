@@ -1,4 +1,4 @@
-import { memo, useId, type SVGProps } from "react";
+import { memo, type SVGProps } from "react";
 
 /**
  * FYRDrop custom icon set - 24×24, 1.75 stroke, currentColor.
@@ -130,21 +130,7 @@ export const Icon = memo(function Icon({
 
 /** The FYRDrop mark: a gradient drop with an orbit ring. */
 export function Logo({ size = 28, className = "" }: { size?: number; className?: string }) {
-  const id = useId().replace(/:/g, "");
-  return (
-    <svg viewBox="0 0 32 32" width={size} height={size} className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={`${id}g`} x1="6" y1="3" x2="26" y2="29" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#a5b4fc" />
-          <stop offset=".55" stopColor="#6366f1" />
-          <stop offset="1" stopColor="#22d3ee" />
-        </linearGradient>
-      </defs>
-      <path d="M16 3.5c5.2 5.8 8.8 10.6 8.8 14.9a8.8 8.8 0 1 1-17.6 0C7.2 14.1 10.8 9.3 16 3.5Z" fill={`url(#${id}g)`} />
-      <path d="M11.8 19.6a4.3 4.3 0 0 0 4.1 3.9" stroke="#fff" strokeOpacity=".85" strokeWidth="2" strokeLinecap="round" fill="none" />
-      <ellipse cx="16" cy="18.5" rx="13" ry="4.2" stroke={`url(#${id}g)`} strokeOpacity=".55" strokeWidth="1.2" fill="none" transform="rotate(-18 16 18.5)" />
-    </svg>
-  );
+  return <img alt="" src="/favicon.svg" width={size} height={size} className={className} />;
 }
 
 export const MIME_ICONS: { test: RegExp; icon: IconName }[] = [
